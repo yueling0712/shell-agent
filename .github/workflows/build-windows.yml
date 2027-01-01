@@ -28,6 +28,7 @@ jobs:
     name: build windows exe
     needs: test
     runs-on: windows-latest
+    timeout-minutes: 90
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
@@ -58,14 +59,28 @@ jobs:
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "version = $VERSION"
 
+      - name: Diagnostics
+        shell: bash
+        run: |
+          python -V
+          python -c "import numpy, sys; print('numpy', numpy.__version__, sys.platform)"
+          ls -R models data assets | head -50
+
       - name: Train ShellLM from scratch
-        run: python -m shell.train --steps 2200 --batch 24
+        shell: bash
+        run: |
+          if [ -f models/shelllm.npz ] && [ -f models/vocab.json ] && [ -f models/intent.npz ]; then
+            echo "命中缓存的模型，跳过训练"
+            python -X utf8 run.py --stats
+          else
+            python -m shell.train --steps 2200 --batch 24
+          fi
 
       - name: Sanity check the model
         run: python -X utf8 run.py --cli -c "你好"
 
       - name: Build onedir exe
-        run: pyinstaller build/shell.spec --noconfirm
+        run: python -m PyInstaller build/shell.spec --noconfirm --log-level INFO
 
       - name: Zip package
         run: |

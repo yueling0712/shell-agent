@@ -16,6 +16,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--engine", default="bing", help="搜索引擎：bing / duckduckgo / searx")
     ap.add_argument("--searx", default="", help="searx 实例地址（engine=searx 时用）")
     ap.add_argument("--stats", action="store_true", help="打印模型信息后退出")
+    # --cli / -i 只是用来告诉 run.py 走命令行，cli 自己不需要它们
+    argv = [a for a in (argv or []) if a not in ("--cli", "-i", "--interactive")]
     args = ap.parse_args(argv)
 
     agent = ShellAgent(workspace=args.workspace, search_engine=args.engine,
