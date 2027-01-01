@@ -7,6 +7,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog
@@ -22,12 +23,16 @@ INPUT_BG = "#1e222c"
 LINE = "#232833"
 FG = "#e6edf3"
 MUTED = "#8b95a7"
+DIM = "#6b7484"
 ACCENT = "#4c8dff"
 USER_BG = "#24303f"
+SEL_BG = "#202a36"
+HOVER_BG = "#1b2029"
 SHELL_FG = "#dfe6ee"
 OK = "#57d38c"
 WARN = "#f0b429"
 
+PLACEHOLDER = "说点什么 · Enter 发送，Shift+Enter 换行"
 SESSION_HELP = ("\n\n【会话】左侧列表每个会话各记各的上下文，点一下切过去；Ctrl+N 开新会话；"
                 "列表左下角可以改名、删除。\n"
                 "会话存在 ~/ShellAgent/sessions/（一个会话一个 JSON），关掉软件再打开还在。")
@@ -42,6 +47,28 @@ def _pick_font(root: tk.Tk) -> str:
     return "TkDefaultFont"
 
 
+def _clock(ts: float) -> str:
+    if not ts:
+        return ""
+    return time.strftime("%H:%M", time.localtime(ts))
+
+
+def _rel_time(ts: float) -> str:
+    """会话列表第二行：今天 14:32 / 昨天 09:10 / 12-31 / 2026-12-31。"""
+    if not ts:
+        return ""
+    now = time.localtime()
+    when = time.localtime(ts)
+    stamp = time.strftime("%H:%M", when)
+    if (when.tm_year, when.tm_yday) == (now.tm_year, now.tm_yday):
+        return f"今天 {stamp}"
+    if when.tm_yday == now.tm_yday - 1 or (when.tm_yday == 365 and now.tm_yday == 1):
+        return f"昨天 {stamp}"
+    if when.tm_year == now.tm_year:
+        return time.strftime("%m-%d", when)
+    return time.strftime("%Y-%m-%d", when)
+
+
 class ShellGUI:
     def __init__(self, workspace: str | None = None,
                  store: SessionStore | None = None,
@@ -50,7 +77,7 @@ class ShellGUI:
         self.root.title(f"{APP_NAME} · 本地 agent")
         self.root.configure(bg=BG)
         self.root.geometry("1080x720")
-        self.root.minsize(880, 560)
+        self.root.minsize(900, 560)
 
         ico = resource_path("assets", "shell.ico")
         if ico.exists():
@@ -63,6 +90,8 @@ class ShellGUI:
         self.queue: queue.Queue = queue.Queue()
         self.busy = False
         self._loading_list = False
+        self._placeholder_on = False
+        self._rows: list[tuple] = []
 
         self.store = store or SessionStore()
         self.sessions: list[Session] = self.store.load_all()
@@ -83,53 +112,68 @@ class ShellGUI:
     # 界面
     # ------------------------------------------------------------------
     def _build_ui(self):
-        top = tk.Frame(self.root, bg=PANEL, height=60)
+        top = tk.Frame(self.root, bg=PANEL, height=62)
         top.pack(fill="x", side="top")
         top.pack_propagate(False)
 
         tk.Label(top, text="shell", bg=PANEL, fg=FG,
-                 font=(self.family, 17, "bold")).pack(side="left", padx=(18, 6), pady=12)
-        tk.Label(top, text=f"本地 agent · v{VERSION}", bg=PANEL, fg=MUTED,
-                 font=(self.family, 9)).pack(side="left", pady=(20, 0))
+                 font=(self.family, 17, "bold")).pack(side="left", padx=(18, 6), pady=13)
+        tk.Label(top, text=f"v{VERSION}", bg=PANEL, fg=DIM,
+                 font=(self.family, 9)).pack(side="left", pady=(22, 0))
+        self.session_label = tk.Label(top, text="", bg=PANEL, fg=MUTED,
+                                      font=(self.family, 9))
+        self.session_label.pack(side="left", padx=(14, 0), pady=(22, 0))
 
         st = self.agent.stats()
-        badge = "本地模型 · {:,.0f} 参数".format(st["params"]) if st["model_ok"] else "模型未加载"
-        self.status = tk.Label(top, text=badge, bg=PANEL, fg=OK if st["model_ok"] else WARN,
-                              font=(self.family, 9))
-        self.status.pack(side="right", padx=18)
+        tk.Label(top, text="●", bg=PANEL, fg=OK if st["model_ok"] else WARN,
+                 font=(self.family, 9)).pack(side="right", padx=(0, 4))
+        self.status = tk.Label(top, text=self._status_text(st), bg=PANEL,
+                               fg=OK if st["model_ok"] else WARN, font=(self.family, 9))
+        self.status.pack(side="right", padx=(0, 18))
 
         main = tk.Frame(self.root, bg=BG)
         main.pack(fill="both", expand=True)
 
         # ---------------- 左侧：会话列表 ----------------
-        side = tk.Frame(main, bg=SIDE_BG, width=212)
+        side = tk.Frame(main, bg=SIDE_BG, width=220)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
 
-        tk.Label(side, text="会话", bg=SIDE_BG, fg=MUTED,
-                 font=(self.family, 9)).pack(anchor="w", padx=16, pady=(14, 6))
+        head = tk.Frame(side, bg=SIDE_BG)
+        head.pack(fill="x", padx=(14, 10), pady=(14, 6))
+        tk.Label(head, text="会话", bg=SIDE_BG, fg=MUTED,
+                 font=(self.family, 9)).pack(side="left")
+        self.count_label = tk.Label(head, text="", bg=SIDE_BG, fg=DIM,
+                                    font=(self.family, 8))
+        self.count_label.pack(side="right")
 
-        tk.Button(side, text="＋ 新会话", command=self._new_session,
-                  bg=ACCENT, fg="#ffffff", activebackground="#3b76e0",
-                  activeforeground="#ffffff", bd=0, relief="flat",
-                  font=(self.family, 10, "bold"), cursor="hand2",
-                  pady=7).pack(fill="x", padx=12, pady=(0, 10))
+        new_btn = tk.Button(side, text="＋ 新会话", command=self._new_session,
+                            bg=ACCENT, fg="#ffffff", activebackground="#3b76e0",
+                            activeforeground="#ffffff", bd=0, relief="flat",
+                            font=(self.family, 10, "bold"), cursor="hand2", pady=7)
+        new_btn.pack(fill="x", padx=12, pady=(0, 10))
+        self._hover(new_btn, ACCENT, "#3b76e0")
 
-        self.list = tk.Listbox(side, bg=SIDE_BG, fg=FG, bd=0, relief="flat",
-                               highlightthickness=0, activestyle="none",
-                               selectbackground=USER_BG, selectforeground=FG,
-                               font=(self.family, 10), width=1,
-                               exportselection=False)
-        self.list.pack(fill="both", expand=True, padx=6, pady=(0, 6))
-        self.list.bind("<<ListboxSelect>>", self._on_pick)
+        self.list_canvas = tk.Canvas(side, bg=SIDE_BG, bd=0, highlightthickness=0,
+                                     yscrollincrement=18)
+        self.list_canvas.pack(fill="both", expand=True)
+        self.list_inner = tk.Frame(self.list_canvas, bg=SIDE_BG)
+        self._list_window = self.list_canvas.create_window((0, 0), window=self.list_inner,
+                                                           anchor="nw")
+        self.list_inner.bind("<Configure>", self._on_inner_configure)
+        self.list_canvas.bind("<Configure>", self._on_canvas_configure)
+        self.list_canvas.bind("<MouseWheel>", self._on_wheel)
+        self.list_canvas.bind("<Button-4>", lambda e: self.list_canvas.yview_scroll(-1, "units"))
+        self.list_canvas.bind("<Button-5>", lambda e: self.list_canvas.yview_scroll(1, "units"))
 
         ops = tk.Frame(side, bg=SIDE_BG)
-        ops.pack(fill="x", padx=10, pady=(0, 12))
+        ops.pack(fill="x", padx=10, pady=(6, 12))
         for text, cmd in (("改名", self._rename_session), ("删除", self._delete_session)):
-            tk.Button(ops, text=text, command=cmd, bg=SIDE_BG, fg=MUTED,
-                      activebackground=SIDE_BG, activeforeground=FG, bd=0,
-                      relief="flat", font=(self.family, 9), cursor="hand2",
-                      padx=6).pack(side="left", padx=(0, 8))
+            b = tk.Button(ops, text=text, command=cmd, bg=SIDE_BG, fg=DIM,
+                          activebackground=SIDE_BG, activeforeground=FG, bd=0,
+                          relief="flat", font=(self.family, 9), cursor="hand2", padx=8, pady=2)
+            b.pack(side="left", padx=(0, 6))
+            self._hover(b, SIDE_BG, HOVER_BG, fg_on=MUTED)
 
         tk.Frame(main, bg=LINE, width=1).pack(side="left", fill="y")
 
@@ -142,143 +186,189 @@ class ShellGUI:
         bottom.pack(fill="x", side="bottom")
 
         wrap = tk.Frame(bottom, bg=PANEL)
-        wrap.pack(fill="x", padx=14, pady=(10, 4))
+        wrap.pack(fill="x", padx=16, pady=(12, 6))
 
         self.input = tk.Text(wrap, height=3, bg=INPUT_BG, fg=FG, bd=0,
                              highlightthickness=1, highlightbackground="#252a35",
-                             highlightcolor=ACCENT, wrap="word", padx=12, pady=10,
+                             highlightcolor=ACCENT, wrap="word", padx=13, pady=10,
                              font=(self.family, 11), insertbackground=FG)
         self.input.pack(side="left", fill="both", expand=True)
         self.input.bind("<Return>", self._on_return)
         self.input.bind("<Shift-Return>", lambda e: None)
-        self.input.focus_set()
+        self.input.bind("<Key>", self._on_key)
+        self.input.bind("<FocusIn>", self._on_focus_in)
+        self.input.bind("<FocusOut>", self._on_focus_out)
 
         self.send_btn = tk.Button(wrap, text="发送", command=self._send, bg=ACCENT, fg="#ffffff",
                                   activebackground="#3b76e0", activeforeground="#ffffff",
                                   bd=0, relief="flat", font=(self.family, 10, "bold"),
-                                  width=9, cursor="hand2", padx=6, pady=8)
-        self.send_btn.pack(side="right", padx=(10, 0), fill="y")
+                                  width=8, cursor="hand2", padx=6, pady=8)
+        self.send_btn.pack(side="right", padx=(12, 0), fill="y")
 
         bar = tk.Frame(bottom, bg=PANEL)
-        bar.pack(fill="x", padx=14, pady=(0, 10))
+        bar.pack(fill="x", padx=16, pady=(0, 12))
 
         self.hint = tk.Label(bar, text="Enter 发送 · Shift+Enter 换行 · Ctrl+N 新会话",
-                             bg=PANEL, fg=MUTED, font=(self.family, 8))
+                             bg=PANEL, fg=DIM, font=(self.family, 8))
         self.hint.pack(side="left")
 
         for text, cmd in (("清空", self._clear), ("模型信息", self._model_info),
                           ("切换目录", self._change_dir), ("打开目录", self._open_dir)):
-            tk.Button(bar, text=text, command=cmd, bg=PANEL, fg=MUTED,
-                      activebackground=PANEL, activeforeground=FG, bd=0,
-                      relief="flat", font=(self.family, 9), cursor="hand2",
-                      padx=6).pack(side="right")
+            b = tk.Button(bar, text=text, command=cmd, bg=PANEL, fg=DIM,
+                          activebackground=PANEL, activeforeground=FG, bd=0,
+                          relief="flat", font=(self.family, 9), cursor="hand2", padx=7, pady=1)
+            b.pack(side="right", padx=(4, 0))
+            self._hover(b, PANEL, HOVER_BG, fg_on=MUTED)
 
         body = tk.Frame(right, bg=BG)
         self.chat = tk.Text(body, bg=BG, fg=FG, bd=0, highlightthickness=0,
-                            wrap="word", padx=18, pady=14, spacing1=2, spacing3=6,
+                            wrap="word", padx=22, pady=16, spacing1=2, spacing3=6,
                             font=(self.family, 11), insertbackground=FG,
                             selectbackground="#2f4a72", cursor="arrow")
-        scroll = tk.Scrollbar(body, command=self.chat.yview, width=10, bg=PANEL,
-                              troughcolor=BG, bd=0, highlightthickness=0)
+        scroll = tk.Scrollbar(body, command=self.chat.yview, width=11, bg="#1c212b",
+                              troughcolor=BG, activebackground="#2f3644",
+                              bd=0, highlightthickness=0)
         self.chat.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.chat.pack(side="left", fill="both", expand=True)
         self.chat.tag_configure("user_name", foreground=ACCENT,
                                 font=(self.family, 9, "bold"), justify="right")
         self.chat.tag_configure("user", background=USER_BG, foreground=FG,
-                                lmargin1=90, lmargin2=90, justify="right",
-                                font=(self.family, 11), spacing1=4, spacing3=10)
+                                lmargin1=96, lmargin2=96, justify="right",
+                                font=(self.family, 11), spacing1=5, spacing3=12)
         self.chat.tag_configure("shell_name", foreground=OK,
                                 font=(self.family, 9, "bold"))
         self.chat.tag_configure("shell", foreground=SHELL_FG, lmargin1=0, lmargin2=0,
-                                font=(self.family, 11), spacing3=4)
-        self.chat.tag_configure("meta", foreground=MUTED, font=(self.family, 8),
-                                lmargin1=0, lmargin2=0, spacing3=8)
+                                font=(self.family, 11), spacing1=3, spacing3=5)
+        self.chat.tag_configure("meta", foreground=DIM, font=(self.family, 8),
+                                lmargin1=0, lmargin2=0, spacing3=9)
         self.chat.tag_configure("warn", foreground=WARN, font=(self.family, 9))
+        self.chat.tag_configure("placeholder", foreground=DIM, font=(self.family, 10))
         self.chat.configure(state="disabled")
         body.pack(fill="both", expand=True)
 
         self._refresh_list()
+        self._show_placeholder()
 
     # ------------------------------------------------------------------
-    # 消息渲染
+    # 悬停 / 输入框提示
     # ------------------------------------------------------------------
-    def _append(self, text: str, tag: str, see: bool = True):
-        self.chat.configure(state="normal")
-        self.chat.insert("end", text, tag)
-        self.chat.configure(state="disabled")
-        if see:
-            self.chat.see("end")
+    @staticmethod
+    def _hover(btn: tk.Button, normal: str, hot: str, fg_on: str | None = None):
+        base_fg = btn.cget("fg")
+        btn.bind("<Enter>", lambda e: btn.configure(bg=hot, fg=fg_on or base_fg))
+        btn.bind("<Leave>", lambda e: btn.configure(bg=normal, fg=base_fg))
 
-    def _render_messages(self):
-        self.chat.configure(state="normal")
-        self.chat.delete("1.0", "end")
-        self.chat.configure(state="disabled")
-        if not self.session.messages:
-            self._welcome()
+    def _on_key(self, event=None):
+        if self._placeholder_on:
+            self.input.delete("1.0", "end")
+            self.input.configure(fg=FG)
+            self._placeholder_on = False
+
+    def _on_focus_in(self, event=None):
+        if self._placeholder_on:
+            self.input.delete("1.0", "end")
+            self.input.configure(fg=FG)
+            self._placeholder_on = False
+
+    def _on_focus_out(self, event=None):
+        if not self.input.get("1.0", "end").strip():
+            self._show_placeholder()
+
+    def _show_placeholder(self):
+        if self._placeholder_on or self.input.get("1.0", "end").strip():
             return
-        for msg in self.session.messages:
-            self._insert_message(msg)
-        self.chat.see("end")
-
-    def _insert_message(self, msg):
-        if msg.role == "user":
-            self._append("你\n", "user_name", see=False)
-            self._append(msg.text.rstrip() + "\n\n", "user", see=False)
-        else:
-            self._append("shell\n", "shell_name", see=False)
-            self._append(msg.text.rstrip() + "\n", "shell", see=False)
-            if msg.meta:
-                self._append(msg.meta.rstrip() + "\n", "meta", see=False)
-            self._append("\n", "meta", see=False)
-
-    def _welcome(self):
-        title = "新对话" if self.session.title == "新对话" else f"「{self.session.title}」"
-        self._append(f"shell v{VERSION} · {title}\n", "shell_name")
-        self._append(
-            "我是跑在你这台电脑上的本地 agent：模型自己训练，推理不联网。\n"
-            "可以陪你聊天、联网查资料、在工作目录里建和改文件。\n"
-            f"工作目录：{self.agent.workspace}\n"
-            "左侧每个会话单独记上下文，关掉软件再打开也还在。输入 /help 看全部用法。\n\n",
-            "shell")
+        self.input.delete("1.0", "end")
+        self.input.insert("1.0", PLACEHOLDER, "placeholder")
+        self.input.configure(fg=DIM)
+        self._placeholder_on = True
 
     # ------------------------------------------------------------------
-    # 会话列表
+    # 会话列表（Canvas 滚动 + 双行条目）
     # ------------------------------------------------------------------
     def _load_history(self):
         """把当前会话的最近几轮交给模型（切会话时也要重来一遍）。"""
         pairs = self.session.history_pairs()
         self.agent.history = pairs[-MAX_CONTEXT_TURNS * 2:]
 
+    def _on_inner_configure(self, event=None):
+        self.list_canvas.configure(scrollregion=self.list_canvas.bbox("all"))
+
+    def _on_canvas_configure(self, event):
+        self.list_canvas.itemconfigure(self._list_window, width=event.width)
+
+    def _on_wheel(self, event):
+        self.list_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
     def _refresh_list(self):
-        self._loading_list = True
         if all(s.id != self.session.id for s in self.sessions):
             self.sessions.insert(0, self.session)
         self.sessions.sort(key=lambda s: s.updated, reverse=True)
-        self.list.delete(0, "end")
-        active = 0
-        for i, s in enumerate(self.sessions):
-            mark = "● " if s.id == self.session.id else "○ "
-            self.list.insert("end", mark + s.preview())
-            if s.id == self.session.id:
-                active = i
-        self.list.selection_clear(0, "end")
-        self.list.selection_set(active)
-        self.list.activate(active)
-        self.list.see(active)
-        self._loading_list = False
+        for child in self.list_inner.winfo_children():
+            child.destroy()
+        self._rows = []
+        for s in self.sessions:
+            self._rows.append(self._make_row(s))
+        self._on_inner_configure()
+        self.count_label.configure(text=f"{len(self.sessions)} 个")
+        title = self.session.title
+        if len(title) > 20:
+            title = title[:20] + "…"
+        self.session_label.configure(text=f"· {title}")
+        # 滚动到当前会话那一行
+        index = next((i for i, r in enumerate(self._rows) if r[2]), 0)
+        self.list_canvas.update_idletasks()
+        height = max(1, self.list_inner.winfo_height())
+        self.list_canvas.yview_moveto(min(1.0, max(0.0, (index * 52 - 40) / height)))
 
-    def _on_pick(self, event=None):
-        if self._loading_list or self.busy:
-            self._refresh_list()
+    def _make_row(self, s: Session):
+        active = s.id == self.session.id
+        base = SEL_BG if active else SIDE_BG
+        row = tk.Frame(self.list_inner, bg=base, cursor="hand2")
+        row.pack(fill="x")
+
+        tk.Frame(row, bg=ACCENT if active else base, width=3).pack(side="left", fill="y")
+
+        box = tk.Frame(row, bg=base)
+        box.pack(side="left", fill="x", expand=True, padx=(11, 8), pady=7)
+
+        title = tk.Label(box, text=s.preview(), bg=base, fg=FG, anchor="w", justify="left",
+                         font=(self.family, 10, "bold" if active else "normal"))
+        title.pack(fill="x")
+        when = tk.Label(box, text=_rel_time(s.updated), bg=base, fg=DIM, anchor="w",
+                        font=(self.family, 8))
+        when.pack(fill="x", pady=(3, 0))
+
+        group = [row, box, title, when]
+        for w in group:
+            w.bind("<Button-1>", lambda e, sess=s: self._pick_session(sess))
+        if not active:
+            for w in group:
+                w.bind("<Enter>", lambda e, g=group: self._paint(g, HOVER_BG))
+                w.bind("<Leave>", lambda e, g=group, r=row: self._unhover(g, r))
+        return (row, group, active)
+
+    def _paint(self, widgets, color):
+        for w in widgets:
+            w.configure(bg=color)
+
+    def _unhover(self, group, row):
+        self.root.after(30, lambda: self._unhover_now(group, row))
+
+    def _unhover_now(self, group, row):
+        try:
+            x, y = self.root.winfo_pointerxy()
+            under = self.root.winfo_containing(x, y)
+        except (tk.TclError, KeyError):
+            under = None
+        if under is not None and str(under).startswith(str(row)):
             return
-        picked = self.list.curselection()
-        if not picked:
+        self._paint(group, SIDE_BG)
+
+    def _pick_session(self, session: Session):
+        if self.busy or session.id == self.session.id:
             return
-        target = self.sessions[picked[0]]
-        if target.id == self.session.id:
-            return
-        self._switch_to(target)
+        self._switch_to(session)
 
     def _switch_to(self, session: Session):
         self._persist()
@@ -329,6 +419,50 @@ class ShellGUI:
                 self._append(f"· 会话没存上：{exc}\n\n", "warn")
 
     # ------------------------------------------------------------------
+    # 消息渲染
+    # ------------------------------------------------------------------
+    def _append(self, text: str, tag: str, see: bool = True):
+        self.chat.configure(state="normal")
+        self.chat.insert("end", text, tag)
+        self.chat.configure(state="disabled")
+        if see:
+            self.chat.see("end")
+
+    def _render_messages(self):
+        self.chat.configure(state="normal")
+        self.chat.delete("1.0", "end")
+        self.chat.configure(state="disabled")
+        if not self.session.messages:
+            self._welcome()
+            return
+        for msg in self.session.messages:
+            self._insert_message(msg)
+        self.chat.see("end")
+
+    def _insert_message(self, msg):
+        stamp = _clock(msg.ts)
+        head = f" · {stamp}" if stamp else ""
+        if msg.role == "user":
+            self._append(f"你{head}\n", "user_name", see=False)
+            self._append(msg.text.rstrip() + "\n\n", "user", see=False)
+        else:
+            self._append(f"shell{head}\n", "shell_name", see=False)
+            self._append(msg.text.rstrip() + "\n", "shell", see=False)
+            if msg.meta:
+                self._append(msg.meta.rstrip() + "\n", "meta", see=False)
+            self._append("\n", "meta", see=False)
+
+    def _welcome(self):
+        title = "新对话" if self.session.title == "新对话" else f"「{self.session.title}」"
+        self._append(f"shell v{VERSION} · {title}\n", "shell_name")
+        self._append(
+            "我是跑在你这台电脑上的本地 agent：模型自己训练，推理不联网。\n"
+            "可以陪你聊天、联网查资料、在工作目录里建和改文件。\n"
+            f"工作目录：{self.agent.workspace}\n"
+            "左侧每个会话各记各的上下文，关掉软件再打开也还在。输入 /help 看全部用法。\n\n",
+            "shell")
+
+    # ------------------------------------------------------------------
     # 发送与回复
     # ------------------------------------------------------------------
     def _on_return(self, event):
@@ -340,21 +474,28 @@ class ShellGUI:
     def _on_agent_event(self, kind: str, msg: str):
         self.queue.put(("event", (kind, msg)))
 
+    def _input_text(self) -> str:
+        if self._placeholder_on:
+            return ""
+        return self.input.get("1.0", "end").strip()
+
     def _send(self):
         if self.busy:
             return
-        text = self.input.get("1.0", "end").strip()
+        text = self._input_text()
         if not text:
             return
         self.input.delete("1.0", "end")
-        self._append("你\n", "user_name")
+        self._placeholder_on = False
+        self.input.configure(fg=FG)
+        self._append(f"你 · {_clock(time.time())}\n", "user_name")
         self._append(text + "\n\n", "user")
         self.session.add("user", text)
         self._persist()
         self._refresh_list()
         self.busy = True
-        self.send_btn.configure(state="disabled", text="思考")
-        self.hint.configure(text="正在处理…")
+        self.send_btn.configure(state="disabled", text="思考", bg="#2c3444", fg=DIM)
+        self.hint.configure(text="正在处理…", fg=MUTED)
 
         def work():
             try:
@@ -388,7 +529,7 @@ class ShellGUI:
             text = text.replace("/clear  清空当前对话", "/clear  清空当前会话的记录")
             text += SESSION_HELP
         meta = self._meta_text(reply)
-        self._append("shell\n", "shell_name")
+        self._append(f"shell · {_clock(time.time())}\n", "shell_name")
         self._append(text + "\n", "shell")
         if meta:
             self._append(meta + "\n", "meta")
@@ -420,14 +561,19 @@ class ShellGUI:
             parts.append(f"{k}={s}")
         return ", ".join(parts)
 
+    @staticmethod
+    def _status_text(st: dict) -> str:
+        if st["model_ok"]:
+            return "本地模型 · {:,.0f} 参数".format(st["params"])
+        return "模型未加载"
+
     def _idle(self):
         self.busy = False
-        self.send_btn.configure(state="normal", text="发送")
-        self.hint.configure(text="Enter 发送 · Shift+Enter 换行 · Ctrl+N 新会话")
+        self.send_btn.configure(state="normal", text="发送", bg=ACCENT, fg="#ffffff")
+        self.hint.configure(text="Enter 发送 · Shift+Enter 换行 · Ctrl+N 新会话", fg=DIM)
         self.input.focus_set()
         st = self.agent.stats()
-        if st["model_ok"]:
-            self.status.configure(text="本地模型 · {:,.0f} 参数".format(st["params"]), fg=OK)
+        self.status.configure(text=self._status_text(st), fg=OK if st["model_ok"] else WARN)
 
     # ------------------------------------------------------------------
     # 按钮
@@ -442,6 +588,8 @@ class ShellGUI:
         self._refresh_list()
 
     def _model_info(self):
+        if self.busy:
+            return
         reply = self.agent.chat("/model")
         self._show_reply(reply)
 
