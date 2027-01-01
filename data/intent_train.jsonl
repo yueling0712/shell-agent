@@ -1,0 +1,126 @@
+{"text":"你好啊","intent":"chat"}
+{"text":"在吗在吗","intent":"chat"}
+{"text":"陪我聊会天","intent":"chat"}
+{"text":"今天心情不太好","intent":"chat"}
+{"text":"我好无聊","intent":"chat"}
+{"text":"讲个笑话吧","intent":"chat"}
+{"text":"晚安啦","intent":"chat"}
+{"text":"谢谢你","intent":"chat"}
+{"text":"我好累啊","intent":"chat"}
+{"text":"随便聊点什么","intent":"chat"}
+{"text":"我该不该继续学下去","intent":"chat"}
+{"text":"安慰我一下","intent":"chat"}
+{"text":"今天什么也不想做","intent":"chat"}
+{"text":"我想写歌但是没灵感","intent":"chat"}
+{"text":"你是什么模型","intent":"identity"}
+{"text":"你用的是哪个大模型","intent":"identity"}
+{"text":"你是GPT还是豆包","intent":"identity"}
+{"text":"你是不是调用api的","intent":"identity"}
+{"text":"你的模型在哪","intent":"identity"}
+{"text":"你有多少参数","intent":"identity"}
+{"text":"你叫什么名字","intent":"identity"}
+{"text":"你是本地运行的吗","intent":"identity"}
+{"text":"你要不要联网才能用","intent":"identity"}
+{"text":"谁训练的你","intent":"identity"}
+{"text":"你是什么东西","intent":"identity"}
+{"text":"介绍下你自己","intent":"identity"}
+{"text":"你有意识吗","intent":"identity"}
+{"text":"你多大","intent":"identity"}
+{"text":"你都会干什么","intent":"help"}
+{"text":"你有哪些功能","intent":"help"}
+{"text":"怎么用你","intent":"help"}
+{"text":"使用说明在哪","intent":"help"}
+{"text":"你能帮我做什么","intent":"help"}
+{"text":"工作目录怎么设置","intent":"help"}
+{"text":"怎么让你改文件","intent":"help"}
+{"text":"你能运行代码吗","intent":"help"}
+{"text":"支持多轮对话吗","intent":"help"}
+{"text":"文件存在哪里","intent":"help"}
+{"text":"你怎么保存聊天记录","intent":"help"}
+{"text":"帮助","intent":"help"}
+{"text":"有什么指令","intent":"help"}
+{"text":"快捷键是什么","intent":"help"}
+{"text":"帮我查一下今天的新闻","intent":"web_search"}
+{"text":"搜索一下python的教程","intent":"web_search"}
+{"text":"查查最近有什么新的人工智能模型发布","intent":"web_search"}
+{"text":"网上搜一下狼人杀规则","intent":"web_search"}
+{"text":"百度一下红烧肉怎么做","intent":"web_search"}
+{"text":"查资料：什么叫强化学习","intent":"web_search"}
+{"text":"帮我找一下这个问题的答案","intent":"web_search"}
+{"text":"搜一搜汕头天气","intent":"web_search"}
+{"text":"最新版的win11有什么变化","intent":"web_search"}
+{"text":"联网查一下github是什么","intent":"web_search"}
+{"text":"帮我看看现在显卡什么价格","intent":"web_search"}
+{"text":"查一下这个词的意思","intent":"web_search"}
+{"text":"能不能上网帮我找点素材","intent":"web_search"}
+{"text":"搜一下有没有免费的字体","intent":"web_search"}
+{"text":"打开这个网页 https://example.com","intent":"web_fetch"}
+{"text":"看看这个链接里写了什么","intent":"web_fetch"}
+{"text":"读一下这篇网页文章","intent":"web_fetch"}
+{"text":"抓取这个页面的正文","intent":"web_fetch"}
+{"text":"帮我访问 https://www.python.org 看看内容","intent":"web_fetch"}
+{"text":"这个网址讲的是什么 http://test.com/a","intent":"web_fetch"}
+{"text":"把那个网页的内容总结一下","intent":"web_fetch"}
+{"text":"下载这个页面的文字","intent":"web_fetch"}
+{"text":"https://github.com 上面有什么","intent":"web_fetch"}
+{"text":"帮我读取网页 https://news.qq.com","intent":"web_fetch"}
+{"text":"浏览一下这个网站","intent":"web_fetch"}
+{"text":"帮我看看这篇文章 https://blog.example.org/post","intent":"web_fetch"}
+{"text":"打开连接并提取正文","intent":"web_fetch"}
+{"text":"解析这个url","intent":"web_fetch"}
+{"text":"新建一个文件叫笔记.txt","intent":"file_write"}
+{"text":"帮我写个文件，内容是明天要做的事","intent":"file_write"}
+{"text":"把这段话保存成文件","intent":"file_write"}
+{"text":"创建一个python脚本","intent":"file_write"}
+{"text":"生成一个readme.md","intent":"file_write"}
+{"text":"在这个目录里新建todo.txt","intent":"file_write"}
+{"text":"把聊天记录写进文件","intent":"file_write"}
+{"text":"帮我建个json文件存配置","intent":"file_write"}
+{"text":"写下今天的日记","intent":"file_write"}
+{"text":"保存到 notes/想法.md","intent":"file_write"}
+{"text":"新建文件夹并放一个说明文件","intent":"file_write"}
+{"text":"输出一段代码存成 hello.py","intent":"file_write"}
+{"text":"写一个html页面给我","intent":"file_write"}
+{"text":"把上面的内容存下来","intent":"file_write"}
+{"text":"看看笔记.txt里写了什么","intent":"file_read"}
+{"text":"读取一下这个文件","intent":"file_read"}
+{"text":"打开config.json给我看看","intent":"file_read"}
+{"text":"文件内容是什么","intent":"file_read"}
+{"text":"帮我念一下 readme.md","intent":"file_read"}
+{"text":"列出文件内容","intent":"file_read"}
+{"text":"把 todo.txt 的内容打印出来","intent":"file_read"}
+{"text":"查看日志文件","intent":"file_read"}
+{"text":"看下这个文件有多少行","intent":"file_read"}
+{"text":"读取 notes/想法.md","intent":"file_read"}
+{"text":"把文件内容显示出来","intent":"file_read"}
+{"text":"帮我读一下 disk.txt","intent":"file_read"}
+{"text":"打开文件 hello.py","intent":"file_read"}
+{"text":"显示一下刚才写的那个文件","intent":"file_read"}
+{"text":"修改笔记.txt里的第一行","intent":"file_edit"}
+{"text":"把文件里的今天改成明天","intent":"file_edit"}
+{"text":"帮我把todo.txt里的第三条删掉","intent":"file_edit"}
+{"text":"在config.json里把端口改成8080","intent":"file_edit"}
+{"text":"替换文件中的错误拼写","intent":"file_edit"}
+{"text":"往文件末尾追加一行","intent":"file_edit"}
+{"text":"更新readme里的版本号","intent":"file_edit"}
+{"text":"把 hello.py 里的 print 改成 return","intent":"file_edit"}
+{"text":"改一下这个文件的内容","intent":"file_edit"}
+{"text":"把旧文字换成新文字","intent":"file_edit"}
+{"text":"在笔记里加一条今天的记录","intent":"file_edit"}
+{"text":"修正一下文件里的错别字","intent":"file_edit"}
+{"text":"把我刚才的说法改到文件里","intent":"file_edit"}
+{"text":"调整文件里那段话的顺序","intent":"file_edit"}
+{"text":"列出工作目录的文件","intent":"file_list"}
+{"text":"看看当前目录有哪些文件","intent":"file_list"}
+{"text":"我都有什么文件","intent":"file_list"}
+{"text":"ls 一下","intent":"file_list"}
+{"text":"有哪些文件可以读","intent":"file_list"}
+{"text":"列出notes文件夹","intent":"file_list"}
+{"text":"目录里都有什么东西","intent":"file_list"}
+{"text":"帮我看看文件夹结构","intent":"file_list"}
+{"text":"我存过哪些文件","intent":"file_list"}
+{"text":"显示文件列表","intent":"file_list"}
+{"text":"列一下所有txt文件","intent":"file_list"}
+{"text":"工作目录里有什么","intent":"file_list"}
+{"text":"看下子目录","intent":"file_list"}
+{"text":"有没有这个文件","intent":"file_list"}
