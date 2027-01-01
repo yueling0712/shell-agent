@@ -95,6 +95,31 @@ jobs:
           path: Shell-*-windows-x64.zip
           if-no-files-found: error
 
+      # 版本号固定为 0.1.0，所以只保留当前 tag 的 Release，其余历史 tag 一律清掉
+      - name: Cleanup older releases and tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          REPO="${{ github.repository }}"
+          KEEP="${{ env.TAG }}"
+          echo "保留 $KEEP"
+          gh api "repos/$REPO/releases?per_page=100" --jq '.[] | "\(.tag_name)\t\(.id)"' |
+          while IFS="$(printf '\t')" read -r tag id; do
+            [ -z "$tag" ] && continue
+            [ "$tag" = "$KEEP" ] && continue
+            echo "删除 release $tag (id=$id)"
+            gh api -X DELETE "repos/$REPO/releases/$id" || echo "release $tag 删失败，跳过"
+          done
+          gh api "repos/$REPO/tags?per_page=100" --jq '.[].name' |
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            [ "$tag" = "$KEEP" ] && continue
+            echo "删除 tag $tag"
+            gh api -X DELETE "repos/$REPO/git/refs/tags/$tag" || echo "tag $tag 删失败，跳过"
+          done
+
       - name: Publish release
         if: env.TAG != ''
         uses: softprops/action-gh-release@v2
@@ -102,9 +127,13 @@ jobs:
           tag_name: ${{ env.TAG }}
           name: shell ${{ env.TAG }}
           files: Shell-*-windows-x64.zip
-          generate_release_notes: true
           body: |
             shell agent —— 本地运行的 AI agent，自带自研模型，不依赖任何在线大模型。
+
+            **这一版：小修小改**，功能没有变，还是自研模型 + 联网查资料 + 文件读写改 + 闲聊。
+            主要改的是界面：会话列表改成两行条目（标题 + 时间，当前会话高亮）；消息行带上时间；
+            输入框有提示文字；输入框和按钮的悬停、间距、配色也重新调了一轮。
+            版本号继续停在 0.1.0，下载地址固定用 [/releases/latest](https://github.com/${{ github.repository }}/releases/latest)。
 
             **怎么用**：下载 `Shell-${{ env.TAG }}-windows-x64.zip`，解压后双击 `Shell.exe`。
             不需要安装 Python，也不需要联网就能聊天；联网只在你让它查资料时发生。
