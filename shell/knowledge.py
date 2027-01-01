@@ -62,7 +62,10 @@ class KnowledgeBase:
         return vec / norm if norm else vec
 
     def search(self, query: str, top_k: int = 3) -> list[tuple[float, dict]]:
-        """混合打分：TF-IDF 余弦 0.7 + 查询二元组被覆盖比例 0.3。"""
+        """混合打分：TF-IDF 余弦 0.7 + 查询二元组被覆盖比例 0.3。
+
+        句尾三个字对不上的候选会被降权，避免「我最近很迷茫」被「我最近很怀旧」接走。
+        """
         if self.matrix is None or not self.vocab:
             return []
         vec = self._vectorize(query)
@@ -70,12 +73,16 @@ class KnowledgeBase:
             return []
         cos = self.matrix @ vec
         q_grams = {g for g in _grams(query) if len(g) == 2}
+        tail = re.sub(r"[？?。！!，,\s]+$", "", query.strip())[-3:]
         scores = []
         for i, item in enumerate(self.items):
             cover = 0.0
             if q_grams and self.bigrams:
                 cover = len(q_grams & self.bigrams[i]) / len(q_grams)
-            scores.append(0.7 * float(cos[i]) + 0.3 * cover)
+            score = 0.7 * float(cos[i]) + 0.3 * cover
+            if len(tail) >= 2 and tail not in item["q"] and item["q"] not in query:
+                score *= 0.35
+            scores.append(score)
         order = np.argsort(-np.array(scores))[:top_k]
         return [(float(scores[i]), self.items[i]) for i in order if scores[i] > 0]
 
