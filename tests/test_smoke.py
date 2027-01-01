@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from shell.agent import ShellAgent  # noqa: E402
+from shell.sessions import SessionStore  # noqa: E402
 from shell.intent import IntentModel  # noqa: E402
 from shell.model import ShellLM  # noqa: E402
 from shell.tokenizer import CharTokenizer  # noqa: E402
@@ -89,6 +90,55 @@ class TestAgent(unittest.TestCase):
     def test_chat_reply_not_empty(self):
         reply = self.agent.chat("你好")
         self.assertTrue(reply.text.strip())
+
+
+class TestSessions(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = SessionStore(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_roundtrip(self):
+        s = self.store.new()
+        s.add("user", "帮我查一下 asyncio 怎么用")
+        s.add("shell", "我搜了一下……", "工具 web_search(query=asyncio) · 完成 · 5 条结果 · 1.2s")
+        self.store.save(s)
+
+        loaded = self.store.load_all()
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0].id, s.id)
+        self.assertEqual(len(loaded[0].messages), 2)
+        self.assertIn("asyncio", loaded[0].title)
+        self.assertTrue(loaded[0].messages[1].meta.startswith("工具 web_search"))
+
+    def test_title_from_first_message(self):
+        s = self.store.new()
+        s.add("user", "今天有点累")
+        s.add("user", "还有一件事")
+        self.assertEqual(s.title, "今天有点累")
+
+    def test_delete_and_sorted(self):
+        a, b = self.store.new(), self.store.new()
+        a.add("user", "第一个")
+        b.add("user", "第二个")
+        b.updated = a.updated + 10
+        self.store.save(a)
+        self.store.save(b)
+        self.assertEqual([x.id for x in self.store.load_all()][0], b.id)
+        self.assertTrue(self.store.delete(a))
+        self.assertEqual([x.id for x in self.store.load_all()], [b.id])
+
+    def test_history_pairs_for_model(self):
+        s = self.store.new()
+        s.add("user", "你好")
+        s.add("shell", "你好呀。")
+        self.assertEqual(s.history_pairs(), [("用户", "你好"), ("Shell", "你好呀。")])
+
+    def test_bad_file_ignored(self):
+        Path(self.tmp.name, "broken.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(self.store.load_all(), [])
 
 
 if __name__ == "__main__":
