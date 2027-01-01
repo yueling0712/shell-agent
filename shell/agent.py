@@ -25,6 +25,7 @@ from .tools import files, web
 FILE_EXT = r"(?:txt|md|markdown|py|json|jsonl|csv|log|html|htm|css|js|bat|cmd|ps1|yml|yaml|ini|toml|xml|java|c|cpp|h|go|rs|sh)"
 URL_RE = re.compile(r"https?://[^\s，。、；！？）)】\]\"']+", re.I)
 FILE_RE = re.compile(r"([\w\u4e00-\u9fff][\w\u4e00-\u9fff\-./\\]*\." + FILE_EXT + r")\b", re.I)
+ABS_FILE_RE = re.compile(r"(?:[A-Za-z]:[\\/]|/)[^\n\r\"“”「」']*?\." + FILE_EXT + r"\b", re.I)
 QUOTE_RE = re.compile(r"[「『“\"'](.+?)[」』”\"']", re.S)
 AFTER_RE = re.compile(r"(?:内容是|内容为|内容|写下|写上|写|记录|保存)[:：是为]?\s*(.+)", re.S)
 EDIT_RE = re.compile(r"(?:把|将)(.+?)(?:改成|改为|替换成|替换为|换成|修改成|修改为)(.+)", re.S)
@@ -159,6 +160,14 @@ def _strip_query(text: str) -> str:
     return q.strip(" ，,。:：")
 
 
+def _extract_abs_path(text: str) -> str:
+    """从一句话里捞出绝对路径（C:\\a\\b.md 或 /home/me/a.md）。"""
+    found = ABS_FILE_RE.findall(text or "")
+    if not found:
+        return ""
+    return max(found, key=len).strip().strip('"').strip("'")
+
+
 def _extract_filename(text: str) -> str:
     quoted = QUOTE_RE.findall(text)
     for cand in quoted:
@@ -199,6 +208,9 @@ class ShellAgent:
         self.on_event = on_event
         self.history: list[tuple[str, str]] = []
         self.last_error = ""
+        # 工作目录外、本次对话被用户点头允许读的路径（写改删一律不放开）
+        self.allowed_files: set[str] = set()
+        self.on_outside_access = None   # Callable[[Path], bool]，由界面/命令行提供
 
         self.tok: CharTokenizer | None = None
         self.lm: ShellLM | None = None
@@ -248,9 +260,15 @@ class ShellAgent:
 
     def reset(self):
         self.history.clear()
+        self.clear_permissions()
+
+    def clear_permissions(self):
+        """换会话、清空对话时，把上次授权读的目录外文件作废。"""
+        self.allowed_files.clear()
 
     def set_workspace(self, path: str) -> Path:
         self.workspace = files.ensure_workspace(Path(path).expanduser())
+        self.clear_permissions()
         return self.workspace
 
     # ------------------------------------------------------------------
@@ -296,6 +314,13 @@ class ShellAgent:
         if intent == "identity" and not re.search(
                 r"你是谁|你叫什么|你的模型|什么模型|你自己|介绍一下你|你是什么|谁做的|你多大|几个参数|你从哪", text):
             intent, conf = "chat", 0.45
+        # 打字贴了个绝对路径：不管模型怎么判，都按文件意图走（跟拖放一致）
+        if _extract_abs_path(text):
+            if re.search(r"(改成|改为|替换成|替换为|换成|修改成|修改为)", text):
+                return "file_edit", 0.9
+            if re.search(r"(新建|创建|写入|写到|保存到|存成)", text):
+                return "file_write", 0.85
+            return "file_read", 0.9
         # 规则命中的强信号优先（模型小，遇到生僻说法会退化到闲聊）
         if rule and conf < 0.55:
             return rule, max(conf, 0.6)
@@ -489,7 +514,7 @@ class ShellAgent:
     # 文件
     # ------------------------------------------------------------------
     def _do_write(self, text: str, conf: float) -> Reply:
-        name = _extract_filename(text) or "note.txt"
+        name = _extract_abs_path(text) or _extract_filename(text) or "note.txt"
         content = _extract_content(text)
         if not content:
             ext = Path(name).suffix.lower().lstrip(".")
@@ -499,7 +524,11 @@ class ShellAgent:
                              f"新建 {name}，内容是「…」", "file_write")
         append = bool(re.search(r"(追加|接着写|在后面加)", text))
         t0 = time.time()
-        info = files.write_file(self.workspace, name, content, append=append)
+        try:
+            info = files.write_file(self.workspace, name, content, append=append)
+        except files.WorkspaceError as exc:
+            return Reply(f"{exc}\n写文件只能在当前工作目录里；跨目录只有「读」能借授权。",
+                         "file_write")
         step = Step("file_write", {"path": info["relative"], "append": append}, True,
                     f"{info['bytes']} 字节", time.time() - t0)
         verb = "追加写入了" if append else ("覆盖写入了" if not info["created"] else "建好了")
@@ -508,8 +537,51 @@ class ShellAgent:
                      f"现在 {info['lines']} 行 / {info['bytes']} 字节。", "file_write",
                      "tool", steps=[step])
 
+    def _outside_allowed(self, rel: str) -> Path | None:
+        """路径在工作目录外：问一句，同意就记进本次对话的白名单。"""
+        target = files.outside_of(self.workspace, rel)
+        if target is None:
+            return None
+        if str(target) in self.allowed_files:
+            return target
+        allowed = False
+        if callable(self.on_outside_access):
+            try:
+                allowed = bool(self.on_outside_access(target))
+            except Exception:      # 界面侧出问题就当没允许
+                allowed = False
+        if not allowed:
+            return None
+        self.allowed_files.add(str(target))
+        return target
+
+    def _read_path(self, rel: str) -> dict:
+        """读文件。目录外的先问一次，同意后本次对话内不再重复问。"""
+        target = files.outside_of(self.workspace, rel)
+        if target is not None and str(target) not in self.allowed_files:
+            if self._outside_allowed(rel) is None:
+                raise files.WorkspaceError(
+                    f"「{target}」在工作目录外面，需要你允许一次才能读；"
+                    f"不同意的话可以把工作目录切到它所在的位置。")
+        return files.read_file(self.workspace, rel, allowed=self.allowed_files)
+
+    def open_file(self, path: str) -> Reply:
+        """给界面用：拖进来的文件直接读（目录外会先弹一次允许）。"""
+        t0 = time.time()
+        try:
+            info = self._read_path(path)
+        except files.WorkspaceError as exc:
+            return Reply(str(exc), "file_read")
+        except OSError as exc:
+            return Reply(f"读不了这个文件：{exc}", "file_read")
+        step = Step("file_read", {"path": info["relative"]}, True,
+                    f"{info['chars']} 字", time.time() - t0)
+        where = "（工作目录外 · 本次对话已授权）\n" if info.get("outside") else ""
+        return Reply(f"{where}「{info['relative']}」共 {info['lines']} 行 / {info['chars']} 字：\n\n"
+                     f"{info['text']}", "file_read", "tool", steps=[step])
+
     def _do_read(self, text: str, conf: float) -> Reply:
-        name = _extract_filename(text)
+        name = _extract_abs_path(text) or _extract_filename(text)
         if not name:
             listing = files.list_files(self.workspace)
             if not listing:
@@ -517,13 +589,17 @@ class ShellAgent:
             names = "、".join(i["relative"] for i in listing[:8])
             return Reply(f"你想读哪个文件？工作目录里有：{names}", "file_read")
         t0 = time.time()
-        info = files.read_file(self.workspace, name)
-        step = Step("file_read", {"path": name}, True, f"{info['chars']} 字", time.time() - t0)
-        return Reply(f"「{info['relative']}」共 {info['lines']} 行 / {info['chars']} 字：\n\n"
+        try:
+            info = self._read_path(name)
+        except files.WorkspaceError as exc:
+            return Reply(str(exc), "file_read")
+        step = Step("file_read", {"path": info["relative"]}, True, f"{info['chars']} 字", time.time() - t0)
+        where = "（工作目录外 · 本次对话已授权）\n" if info.get("outside") else ""
+        return Reply(f"{where}「{info['relative']}」共 {info['lines']} 行 / {info['chars']} 字：\n\n"
                      f"{info['text']}", "file_read", "tool", steps=[step])
 
     def _do_edit(self, text: str, conf: float) -> Reply:
-        name = _extract_filename(text)
+        name = _extract_abs_path(text) or _extract_filename(text)
         m = EDIT_RE.search(text)
         if not name:
             return Reply("改哪个文件？把文件名带上，比如：把 笔记.md 里的 明天 改成 今天。", "file_edit")
@@ -534,8 +610,11 @@ class ShellAgent:
         if name in old:
             old = old.replace(name, "").strip(" ，,里中的")
         t0 = time.time()
-        info = files.edit_file(self.workspace, name, old, new,
-                              replace_all=bool(re.search(r"(全部|所有|都)", text)))
+        try:
+            info = files.edit_file(self.workspace, name, old, new,
+                                  replace_all=bool(re.search(r"(全部|所有|都)", text)))
+        except files.WorkspaceError as exc:
+            return Reply(f"{exc}\n改文件也只能在当前工作目录里。", "file_edit")
         step = Step("file_edit", {"path": name, "old": old, "new": new}, True,
                     f"替换 {info['replaced']} 处", time.time() - t0)
         return Reply(f"改好了：{info['relative']} 里替换了 {info['replaced']} 处。\n"

@@ -1,6 +1,6 @@
 """文件能力：工作目录内的创建、读取、修改、列举、删除。
 
-所有路径都被限制在用户指定的工作目录内，越界的请求会直接拒绘。
+所有路径都被限制在用户指定的工作目录内，越界的请求会直接拒绝。
 """
 
 from __future__ import annotations
@@ -26,13 +26,37 @@ def ensure_workspace(workspace: str | Path) -> Path:
     return path
 
 
-def resolve(workspace: str | Path, rel: str) -> Path:
-    """把相对路径解析到工作目录内，禁止跳出目录。"""
+def resolve(workspace: str | Path, rel: str, allowed: set[str] | None = None) -> Path:
+    """把相对路径解析到工作目录内，禁止跳出目录。
+
+    allowed 是「本次对话临时授权的目录外路径」，只有读操作会用到它；
+    写、改、删一律只能落在工作目录里。
+    """
     ws = Path(workspace).expanduser().resolve()
-    target = (ws / Path(str(rel).strip().strip('"').strip("'"))).resolve() if not os.path.isabs(str(rel)) \
-        else Path(str(rel)).resolve()
-    if ws != target and ws not in target.parents:
-        raise WorkspaceError(f"路径超出工作目录范围，已拒绘：{rel}")
+    raw = str(rel).strip().strip('"').strip("'")
+    target = Path(raw).resolve() if os.path.isabs(raw) else (ws / Path(raw)).resolve()
+    if ws == target or ws in target.parents:
+        return target
+    if allowed:
+        for extra in allowed:
+            try:
+                if Path(extra).expanduser().resolve() == target:
+                    return target
+            except OSError:
+                continue
+    raise WorkspaceError(f"路径超出工作目录范围，已拒绝：{rel}")
+
+
+def outside_of(workspace: str | Path, rel: str) -> Path | None:
+    """这个路径是不是在工作目录外面？是就返回解析后的绝对路径，否则 None。"""
+    ws = Path(workspace).expanduser().resolve()
+    raw = str(rel).strip().strip('"').strip("'")
+    try:
+        target = Path(raw).resolve() if os.path.isabs(raw) else (ws / Path(raw)).resolve()
+    except OSError:
+        return None
+    if ws == target or ws in target.parents:
+        return None
     return target
 
 
@@ -62,8 +86,9 @@ def write_file(workspace: str | Path, rel: str, content: str,
     }
 
 
-def read_file(workspace: str | Path, rel: str, max_chars: int = MAX_READ_CHARS) -> dict:
-    target = resolve(workspace, rel)
+def read_file(workspace: str | Path, rel: str, max_chars: int = MAX_READ_CHARS,
+              allowed: set[str] | None = None) -> dict:
+    target = resolve(workspace, rel, allowed=allowed)
     if not target.exists():
         raise WorkspaceError(f"文件不存在：{rel}")
     if target.is_dir():
@@ -72,9 +97,12 @@ def read_file(workspace: str | Path, rel: str, max_chars: int = MAX_READ_CHARS) 
         raise WorkspaceError(f"{target.suffix} 是二进制文件，我不解析它（大小 {target.stat().st_size} 字节）")
     text = _decode(target.read_bytes())
     truncated = len(text) > max_chars
+    ws = Path(workspace).expanduser().resolve()
+    shown = str(target.relative_to(ws)) if ws == target or ws in target.parents else str(target)
     return {
         "path": str(target),
-        "relative": str(target.relative_to(Path(workspace).expanduser().resolve())),
+        "relative": shown,
+        "outside": ws != target and ws not in target.parents,
         "chars": len(text),
         "lines": text.count("\n") + 1,
         "text": text[:max_chars] + ("\n…（内容过长已截断）" if truncated else ""),

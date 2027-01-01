@@ -20,9 +20,17 @@ def main(argv: list[str] | None = None) -> int:
     argv = [a for a in (argv or []) if a not in ("--cli", "-i", "--interactive")]
     args = ap.parse_args(argv)
 
+    def ask_outside(path) -> bool:
+        print(f"\n这个文件在工作目录外：{path}")
+        try:
+            return input("允许读它吗（只对这次运行有效）？[y/N] ").strip().lower() in ("y", "yes", "是")
+        except (EOFError, KeyboardInterrupt):
+            return False
+
     agent = ShellAgent(workspace=args.workspace, search_engine=args.engine,
                        searx_base=args.searx,
                        on_event=lambda kind, msg: print(f"[{kind}] {msg}", file=sys.stderr))
+    agent.on_outside_access = ask_outside
 
     if args.stats:
         st = agent.stats()

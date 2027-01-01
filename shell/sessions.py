@@ -106,10 +106,15 @@ class Session:
         self.updated = time.time()
 
     def history_pairs(self) -> list[tuple[str, str]]:
-        """给语言模型用的上下文：("用户", 文本) / ("Shell", 文本)。"""
+        """给语言模型用的上下文：("用户", 文本) / ("Shell", 文本)。
+
+        「· 」「！ 」开头的是界面提示（切目录、文件跳过之类），不当聊天内容。
+        """
         pairs: list[tuple[str, str]] = []
         for m in self.messages:
             if not m.text.strip():
+                continue
+            if m.text.lstrip().startswith(("· ", "！ ")):
                 continue
             pairs.append(("用户" if m.role == "user" else "Shell", m.text))
         return pairs
