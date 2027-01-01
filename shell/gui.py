@@ -35,6 +35,7 @@ OK = "#57d38c"
 WARN = "#f0b429"
 
 PLACEHOLDER = "说点什么 · Enter 发送，Shift+Enter 换行"
+HINT = "Enter 发送 · Shift+Enter 换行 · Ctrl+N 新会话 · Ctrl+O 选文件"
 CHAT_PADX = 22              # 聊天区左右留白，气泡宽度按它算
 BUBBLE_BG = "#25313f"
 BUBBLE_LINE = "#354761"
@@ -116,6 +117,7 @@ class ShellGUI:
         self.root.after(80, self._poll)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.bind("<Control-n>", lambda e: self._new_session())
+        self.root.bind("<Control-o>", lambda e: self._pick_file())
 
     # ------------------------------------------------------------------
     # 拖放
@@ -184,6 +186,21 @@ class ShellGUI:
         self._draw_shell(out)
         self._persist()
         self._refresh_list()
+
+    def _pick_file(self):
+        """Ctrl+O 选一个文件来读：跟拖进来完全一样的规则（目录外同样先问一次）。"""
+        if self.busy:
+            return
+        path = filedialog.askopenfilename(title="选择要读的文件",
+                                          initialdir=str(self.agent.workspace))
+        if not path:
+            return
+        info = classify(path, self.agent.workspace)
+        if info["kind"] == "file" and info["text_ok"]:
+            self._open_dropped(info["path"], info["inside"])
+        else:
+            self._notice(f"跳过 {Path(path).name}：{info.get('reason') or '不是文本文件'}",
+                         warn=True)
 
     def _ask_outside(self, path) -> bool:
         """问一句：这个目录外的文件能不能读。
@@ -292,8 +309,7 @@ class ShellGUI:
         bar = tk.Frame(bottom, bg=PANEL)
         bar.pack(fill="x", padx=16, pady=(0, 12))
 
-        self.hint = tk.Label(bar, text="Enter 发送 · Shift+Enter 换行 · Ctrl+N 新会话",
-                             bg=PANEL, fg=DIM, font=(self.family, 8))
+        self.hint = tk.Label(bar, text=HINT, bg=PANEL, fg=DIM, font=(self.family, 8))
         self.hint.pack(side="left")
 
         for text, cmd in (("清空", self._clear), ("模型信息", self._model_info),
@@ -605,7 +621,10 @@ class ShellGUI:
             "我是跑在你这台电脑上的本地 agent：模型自己训练，推理不联网。\n"
             "可以陪你聊天、联网查资料、在工作目录里建和改文件。\n"
             f"工作目录：{self.agent.workspace}\n"
-            "把文件拖进窗口就能让我读它；目录外的会先问你一句。\n"
+            + ("把文件拖进窗口就能让我读它；目录外的会先问你一句。"
+               if self.drop_ok else
+               "拖放这次没加载上（tkinterdnd2 没生效），用 Ctrl+O 选文件也一样。")
+            + "\n"
             "左侧每个会话各记各的上下文，关掉软件再打开也还在。输入 /help 看全部用法。\n\n",
             "shell")
 
@@ -718,7 +737,7 @@ class ShellGUI:
         self.busy = False
         self.send_btn.set_text("发送")
         self.send_btn.set_enabled(True)
-        self.hint.configure(text="Enter 发送 · Shift+Enter 换行 · Ctrl+N 新会话", fg=DIM)
+        self.hint.configure(text=HINT, fg=DIM)
         self.input.focus_set()
         st = self.agent.stats()
         self.status.configure(text=self._status_text(st), fg=OK if st["model_ok"] else WARN)
