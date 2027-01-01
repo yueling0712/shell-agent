@@ -8,11 +8,7 @@ PROJECT = ROOT
 while not (PROJECT / "run.py").exists() and PROJECT.parent != PROJECT:
     PROJECT = PROJECT.parent
 
-datas = [
-    (str(PROJECT / "models"), "models"),
-    (str(PROJECT / "data"), "data"),
-    (str(PROJECT / "assets"), "assets"),
-]
+datas = [(str(p), p.name) for p in (PROJECT / "models", PROJECT / "data", PROJECT / "assets") if p.exists()]
 
 a = Analysis(
     [str(PROJECT / "run.py")],
