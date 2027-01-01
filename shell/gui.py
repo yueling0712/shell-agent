@@ -15,7 +15,8 @@ from tkinter import filedialog, font as tkfont
 from .agent import ShellAgent
 from .config import APP_NAME, MAX_CONTEXT_TURNS, VERSION, resource_path
 from .sessions import Session, SessionStore
-from .widgets import PillButton, ask_text, ask_yes_no, popup_menu, show_message
+from .widgets import (PillButton, ask_text, ask_yes_no, bubble_canvas, popup_menu,
+                      show_message)
 
 BG = "#12141a"
 PANEL = "#181b23"
@@ -26,7 +27,6 @@ FG = "#e6edf3"
 MUTED = "#8b95a7"
 DIM = "#6b7484"
 ACCENT = "#4c8dff"
-USER_BG = "#24303f"
 SEL_BG = "#202a36"
 HOVER_BG = "#1b2029"
 SHELL_FG = "#dfe6ee"
@@ -34,6 +34,9 @@ OK = "#57d38c"
 WARN = "#f0b429"
 
 PLACEHOLDER = "说点什么 · Enter 发送，Shift+Enter 换行"
+CHAT_PADX = 22              # 聊天区左右留白，气泡宽度按它算
+BUBBLE_BG = "#25313f"
+BUBBLE_LINE = "#354761"
 SESSION_HELP = ("\n\n【会话】左侧列表每个会话各记各的上下文，点一下切过去；Ctrl+N 开新会话；"
                 "在会话条目上右键可以改名或删除。\n"
                 "会话存在 ~/ShellAgent/sessions/（一个会话一个 JSON），关掉软件再打开还在。")
@@ -93,6 +96,8 @@ class ShellGUI:
         self._loading_list = False
         self._placeholder_on = False
         self._rows: list[tuple] = []
+        self._chat_w = 0
+        self._resize_job = None
 
         self.store = store or SessionStore()
         self.sessions: list[Session] = self.store.load_all()
@@ -183,7 +188,7 @@ class ShellGUI:
         wrap = tk.Frame(bottom, bg=PANEL)
         wrap.pack(fill="x", padx=16, pady=(12, 6))
 
-        self.input = tk.Text(wrap, height=3, bg=INPUT_BG, fg=FG, bd=0,
+        self.input = tk.Text(wrap, height=3, width=1, bg=INPUT_BG, fg=FG, bd=0,
                              highlightthickness=1, highlightbackground="#252a35",
                              highlightcolor=ACCENT, wrap="word", padx=13, pady=10,
                              font=(self.family, 11), insertbackground=FG)
@@ -214,7 +219,7 @@ class ShellGUI:
 
         body = tk.Frame(right, bg=BG)
         self.chat = tk.Text(body, bg=BG, fg=FG, bd=0, highlightthickness=0,
-                            wrap="word", padx=22, pady=16, spacing1=2, spacing3=6,
+                            wrap="word", padx=CHAT_PADX, pady=16, spacing1=2, spacing3=6,
                             font=(self.family, 11), insertbackground=FG,
                             selectbackground="#2f4a72", cursor="arrow")
         scroll = tk.Scrollbar(body, command=self.chat.yview, width=11, bg="#1c212b",
@@ -223,11 +228,10 @@ class ShellGUI:
         self.chat.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.chat.pack(side="left", fill="both", expand=True)
+        self.chat.bind("<Configure>", self._on_chat_resize)
         self.chat.tag_configure("user_name", foreground=ACCENT,
                                 font=(self.family, 9, "bold"), justify="right")
-        self.chat.tag_configure("user", background=USER_BG, foreground=FG,
-                                lmargin1=96, lmargin2=96, rmargin=14, justify="right",
-                                font=(self.family, 11), spacing1=5, spacing3=12)
+        self.chat.tag_configure("bubble_gap", font=(self.family, 6), spacing3=14)
         self.chat.tag_configure("shell_name", foreground=OK,
                                 font=(self.family, 9, "bold"))
         self.chat.tag_configure("shell", foreground=SHELL_FG, lmargin1=0, lmargin2=0,
@@ -448,17 +452,51 @@ class ShellGUI:
         self.chat.see("end")
 
     def _insert_message(self, msg):
-        stamp = _clock(msg.ts)
-        head = f" · {stamp}" if stamp else ""
         if msg.role == "user":
-            self._append(f"你{head}\n", "user_name", see=False)
-            self._append(msg.text.rstrip() + "\n\n", "user", see=False)
+            self._draw_user(msg)
         else:
-            self._append(f"shell{head}\n", "shell_name", see=False)
-            self._append(msg.text.rstrip() + "\n", "shell", see=False)
-            if msg.meta:
-                self._append(msg.meta.rstrip() + "\n", "meta", see=False)
-            self._append("\n", "meta", see=False)
+            self._draw_shell(msg)
+
+    def _chat_width(self) -> int:
+        w = self.chat.winfo_width()
+        if w <= 120:
+            w = 1080 - 221 - 13 - 2 * CHAT_PADX
+        return max(240, w - 2 * CHAT_PADX)
+
+    def _draw_user(self, msg):
+        stamp = _clock(msg.ts)
+        head = f"你 · {stamp}" if stamp else "你"
+        self._append(head + "\n", "user_name", see=False)
+        bubble = bubble_canvas(self.chat, msg.text.rstrip(), self._chat_width(),
+                               family=self.family, size=11, fill=BUBBLE_BG,
+                               outline=BUBBLE_LINE, background=BG)
+        self.chat.configure(state="normal")
+        self.chat.window_create("end", window=bubble, align="baseline", padx=0, pady=0)
+        self.chat.insert("end", "\n", "bubble_gap")
+        self.chat.configure(state="disabled")
+        self.chat.see("end")
+
+    def _draw_shell(self, msg):
+        stamp = _clock(msg.ts)
+        head = f"shell · {stamp}" if stamp else "shell"
+        self._append(head + "\n", "shell_name", see=False)
+        self._append(msg.text.rstrip() + "\n", "shell", see=False)
+        if msg.meta:
+            self._append(msg.meta.rstrip() + "\n", "meta", see=False)
+        self._append("\n", "meta")
+
+    def _on_chat_resize(self, event):
+        """窗口宽度变了就重排气泡（宽度差太小就不动，免得一直重画）。"""
+        if abs(event.width - self._chat_w) < 14:
+            return
+        self._chat_w = event.width
+        if self._resize_job is not None:
+            self.root.after_cancel(self._resize_job)
+        self._resize_job = self.root.after(200, self._reflow)
+
+    def _reflow(self):
+        self._resize_job = None
+        self._render_messages()
 
     def _welcome(self):
         title = "新对话" if self.session.title == "新对话" else f"「{self.session.title}」"
@@ -496,9 +534,8 @@ class ShellGUI:
         self.input.delete("1.0", "end")
         self._placeholder_on = False
         self.input.configure(fg=FG)
-        self._append(f"你 · {_clock(time.time())}\n", "user_name")
-        self._append(text + "\n\n", "user")
-        self.session.add("user", text)
+        msg = self.session.add("user", text)
+        self._draw_user(msg)
         self._persist()
         self._refresh_list()
         self.busy = True
@@ -538,12 +575,8 @@ class ShellGUI:
             text = text.replace("/clear  清空当前对话", "/clear  清空当前会话的记录")
             text += SESSION_HELP
         meta = self._meta_text(reply)
-        self._append(f"shell · {_clock(time.time())}\n", "shell_name")
-        self._append(text + "\n", "shell")
-        if meta:
-            self._append(meta + "\n", "meta")
-        self._append("\n", "meta")
-        self.session.add("shell", text, meta)
+        msg = self.session.add("shell", text, meta)
+        self._draw_shell(msg)
         self._persist()
         self._refresh_list()
         self._idle()

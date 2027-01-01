@@ -119,6 +119,8 @@ pyinstaller build/shell.spec --noconfirm
   主按钮是蓝色，次要按钮是低调的深灰，删除类按钮是红的。
 - 弹窗（`ShellDialog`）是深色小面板，带标题、输入框、`取消 / 确定` 两个圆角按钮，
   Esc 关掉、Enter 确认，可以拖标题栏移动。
+- 你说的话是右对齐的圆角气泡（`bubble_canvas`），宽度跟着文字走、最多占一行 74%，长文本自动换行，
+  窗口拉大拉小会重新排版。
 - 会话操作放在右键菜单里（`ContextMenu`），点外面或按 Esc 关掉。
 
 ## 目录结构
@@ -138,7 +140,7 @@ shell-agent/
 │   ├── tools/web.py        搜索 + 网页正文抽取
 │   ├── tools/files.py      工作目录文件读写改
 │   ├── gui.py              tkinter 界面（左侧会话列表）
-│   ├── widgets.py          自绘圆角按钮、右键菜单、深色对话框
+│   ├── widgets.py          自绘圆角按钮、气泡、右键菜单、深色对话框
 │   └── cli.py              命令行
 ├── data/                   训练语料
 ├── models/                 训练产物（权重 + 词表）
@@ -152,7 +154,7 @@ shell-agent/
 
 | 版本 | 内容 |
 | --- | --- |
-| v0.1.0 | 自研模型（闲聊）+ 联网查资料 + 网页正文抽取 + 文件读写改 + 多会话（会话列表、切换、右键改名/删除，落盘到 `~/ShellAgent/sessions/`）；界面小修：自绘圆角按钮与深色弹窗、会话条目两行带时间、消息带时间、输入框提示文字 |
+| v0.1.0 | 自研模型（闲聊）+ 联网查资料 + 网页正文抽取 + 文件读写改 + 多会话（会话列表、切换、右键改名/删除，落盘到 `~/ShellAgent/sessions/`）；界面小修：自绘圆角按钮与深色弹窗、消息气泡、会话条目两行带时间、输入框提示文字 |
 
 下载统一走 [releases/latest](https://github.com/yueling0712/shell-agent/releases/latest)，历史包不再保留。
 

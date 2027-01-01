@@ -58,6 +58,29 @@ def round_rect_points(x0: float, y0: float, x1: float, y1: float, r: float,
     return pts
 
 
+def bubble_canvas(master, text: str, avail: int, *, family: str = "TkDefaultFont",
+                  size: int = 11, pad_x: int = 14, pad_y: int = 9, radius: int = 14,
+                  fill: str = "#24303f", outline: str = "#33445c", fg: str = "#e6edf3",
+                  background: str = "#12141a", max_ratio: float = 0.74) -> tk.Canvas:
+    """右对齐的圆角气泡：画布占满一行宽度，气泡本身只包住文字。"""
+    limit = max(120, int(avail * max_ratio) - pad_x * 2)
+    cv = tk.Canvas(master, bg=background, bd=0, highlightthickness=0)
+    item = cv.create_text(pad_x, pad_y, text=text, font=(family, size), fill=fg,
+                          anchor="nw", width=limit, justify="left")
+    x0, y0, x1, y1 = cv.bbox(item)
+    bubble_w = (x1 - x0) + pad_x * 2
+    bubble_h = (y1 - y0) + pad_y * 2
+    width = max(avail, bubble_w)
+    cv.configure(width=width, height=bubble_h + 3)
+    left = width - bubble_w
+    cv.coords(item, left + pad_x, pad_y)
+    shape = cv.create_polygon(
+        round_rect_points(left + 1.5, 1.5, width - 1.5, bubble_h + 1.5, radius),
+        fill=fill, outline=outline, width=1)
+    cv.tag_lower(shape)
+    return cv
+
+
 class PillButton(tk.Canvas):
     """圆角按钮。支持三种风格、悬停/按下反馈、禁用态、改文字。"""
 
