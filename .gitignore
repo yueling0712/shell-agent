@@ -2,7 +2,7 @@ __pycache__/
 *.pyc
 dist/
 build/Shell/
+*.spec.bak
 .venv/
 .DS_Store
-models/shelllm.npz
-models/intent.npz
+assets/shell.ico

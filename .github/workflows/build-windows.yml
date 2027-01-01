@@ -43,7 +43,7 @@ jobs:
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt pyinstaller pillow
 
       - name: Restore trained model cache
         uses: actions/cache@v4
@@ -79,6 +79,10 @@ jobs:
       - name: Sanity check the model
         run: python -X utf8 run.py --cli -c "你好"
 
+      - name: Make app icon
+        shell: bash
+        run: python build/make_icon.py
+
       - name: Build onedir exe
         run: python -m PyInstaller build/shell.spec --noconfirm --log-level INFO
 
@@ -88,37 +92,33 @@ jobs:
           Compress-Archive -Path dist/Shell -DestinationPath "Shell-${{ env.TAG }}-windows-x64.zip" -Force
           Get-ChildItem dist/Shell | Select-Object Name, Length
 
+      - name: Prepare Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            Write-Host "runner 上没有 Inno Setup，现装一个"
+            choco install innosetup --no-progress -y
+          }
+          if (-not (Test-Path $iscc)) { throw "找不到 ISCC.exe" }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+          & "$iscc" /? | Select-Object -First 1
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          & "$env:ISCC" "build\installer.iss" "/DAppVersion=$env:APP_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC 编译失败：$LASTEXITCODE" }
+          Get-ChildItem dist-installer | Select-Object Name, Length
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: shell-windows-x64
-          path: Shell-*-windows-x64.zip
+          path: |
+            Shell-*-windows-x64.zip
+            dist-installer/Shell-Setup-*.exe
           if-no-files-found: error
-
-      # 版本号固定为 0.1.0，所以只保留当前 tag 的 Release，其余历史 tag 一律清掉
-      - name: Cleanup older releases and tags
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -o pipefail
-          REPO="${{ github.repository }}"
-          KEEP="${{ env.TAG }}"
-          echo "保留 $KEEP"
-          gh api "repos/$REPO/releases?per_page=100" --jq '.[] | "\(.tag_name)\t\(.id)"' |
-          while IFS="$(printf '\t')" read -r tag id; do
-            [ -z "$tag" ] && continue
-            [ "$tag" = "$KEEP" ] && continue
-            echo "删除 release $tag (id=$id)"
-            gh api -X DELETE "repos/$REPO/releases/$id" || echo "release $tag 删失败，跳过"
-          done
-          gh api "repos/$REPO/tags?per_page=100" --jq '.[].name' |
-          while IFS= read -r tag; do
-            [ -z "$tag" ] && continue
-            [ "$tag" = "$KEEP" ] && continue
-            echo "删除 tag $tag"
-            gh api -X DELETE "repos/$REPO/git/refs/tags/$tag" || echo "tag $tag 删失败，跳过"
-          done
 
       - name: Publish release
         if: env.TAG != ''
@@ -126,16 +126,18 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           name: shell ${{ env.TAG }}
-          files: Shell-*-windows-x64.zip
+          files: |
+            Shell-*-windows-x64.zip
+            dist-installer/Shell-Setup-*.exe
+          generate_release_notes: true
           body: |
             shell agent —— 本地运行的 AI agent，自带自研模型，不依赖任何在线大模型。
 
-            **这一版：小修小改**，功能没有变，还是自研模型 + 联网查资料 + 文件读写改 + 闲聊。
-            主要改的是界面：会话列表改成两行条目（标题 + 时间，当前会话高亮）；消息行带上时间；
-            输入框有提示文字；输入框和按钮的悬停、间距、配色也重新调了一轮。
-            版本号继续停在 0.1.0，下载地址固定用 [/releases/latest](https://github.com/${{ github.repository }}/releases/latest)。
+            **下载哪一个**
+            - `Shell-Setup-${{ env.TAG }}.exe`：安装包。双击一路「下一步」，自动建桌面和开始菜单快捷方式，
+              以后从「设置 → 应用」里能卸载。装到当前用户目录，不需要管理员权限。
+            - `Shell-${{ env.TAG }}-windows-x64.zip`：免安装版。解压后双击 `Shell.exe`，绿色不写注册表。
 
-            **怎么用**：下载 `Shell-${{ env.TAG }}-windows-x64.zip`，解压后双击 `Shell.exe`。
-            不需要安装 Python，也不需要联网就能聊天；联网只在你让它查资料时发生。
+            两个内容一样，都不需要装 Python。聊天不联网；联网只在你让它查资料时发生。
 
             模型是在 CI 里从零训练出来再打进包里的：参数量约 30 万，纯 NumPy 推理。

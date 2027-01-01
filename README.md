@@ -70,17 +70,40 @@ python run.py -c "帮我查一下今天的 AI 新闻"
 python run.py --stats
 ```
 
-## 打包成 EXE
+## 打包成 EXE / 安装包
+
+图标是代码画出来的（`build/make_icon.py`，贝壳形状、上蓝下紫粉），不进仓库，打包前先生成：
 
 ```bash
-pip install pyinstaller
+pip install pyinstaller pillow
+python build/make_icon.py
+```
+
+再打 onedir：
+
+```bash
 pyinstaller build/shell.spec --noconfirm
 ```
 
 产物在 `dist/Shell/`，双击 `Shell.exe` 即可运行（onedir 形式，模型和语料都在 `_internal` 里）。
 
-不想自己装环境，就直接下 Release 里的压缩包：GitHub Actions 会在 Windows runner 上训练模型、
-打包 `Shell.exe` 并发布到 Release（每推一次 `main` 都会重建同一版 v0.1.0）。
+再做安装包（需要 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，脚本是 `build/installer.iss`）：
+
+```bash
+ISCC.exe build/installer.iss /DAppVersion=0.1.0
+```
+
+产物是 `dist-installer/Shell-Setup-v0.1.0.exe`：装到 `%LOCALAPPDATA%\Programs\shell`，
+**不需要管理员权限**、不弹 UAC；自动建开始菜单项，勾选了就再建一个桌面快捷方式；
+装完能从「设置 → 应用」里正常卸载，卸载只删程序目录，不动 `~\ShellAgent\sessions` 里的聊天记录。
+
+不想自己装环境，就直接下 Release：
+
+- `Shell-Setup-v0.1.0.exe` —— 安装包（推荐，平时用这个）
+- `Shell-v0.1.0-windows-x64.zip` —— 免安装版（解压双击就跑，绿色）
+
+GitHub Actions 会在 Windows runner 上训练模型、打包 `Shell.exe`，再用 Inno Setup 编出安装包，
+两个文件一起发布到 Release（每推一次 `main` 都会重建同一版 v0.1.0）。
 
 ## 命令
 
@@ -123,6 +146,14 @@ pyinstaller build/shell.spec --noconfirm
   窗口拉大拉小会重新排版。
 - 会话操作放在右键菜单里（`ContextMenu`），点外面或按 Esc 关掉。
 
+## 图标
+
+图标是**用代码画**的，不是图片素材：`build/make_icon.py` 用 Pillow 按几何图形超采样绘制，
+一颗贝壳（对应软件名 shell），上半亮蓝、下半过渡到紫粉，配上深色圆角底，导出 16–256 七个尺寸的 `.ico`。
+
+二进制不进仓库（`.gitignore` 里排掉了 `assets/shell.ico`），构建前跑一次脚本现场生成；
+改颜色只要改脚本顶部的 `STOPS`，改形状改 `LOBE`（波浪数）/ `HALF`（扇形半角）/ `RX`、`RY`。
+
 ## 目录结构
 
 ```
@@ -144,7 +175,10 @@ shell-agent/
 │   └── cli.py              命令行
 ├── data/                   训练语料
 ├── models/                 训练产物（权重 + 词表）
+├── assets/shell.ico        应用图标（生成物，不进仓库；exe 和安装包共用）
 ├── build/shell.spec        PyInstaller 配置
+├── build/make_icon.py      用 Pillow 画图标 → assets/shell.ico（贝壳：上蓝下紫粉）
+├── build/installer.iss     Inno Setup 安装包脚本
 └── .github/workflows/      Windows 自动打包 + 发布 Release
 ```
 
@@ -154,7 +188,7 @@ shell-agent/
 
 | 版本 | 内容 |
 | --- | --- |
-| v0.1.0 | 自研模型（闲聊）+ 联网查资料 + 网页正文抽取 + 文件读写改 + 多会话（会话列表、切换、右键改名/删除，落盘到 `~/ShellAgent/sessions/`）；界面小修：自绘圆角按钮与深色弹窗、消息气泡、会话条目两行带时间、输入框提示文字 |
+| v0.1.0 | 自研模型（闲聊）+ 联网查资料 + 网页正文抽取 + 文件读写改 + 多会话（会话列表、切换、右键改名/删除，落盘到 `~/ShellAgent/sessions/`）；界面小修：自绘圆角按钮与深色弹窗、消息气泡、会话条目两行带时间、输入框提示文字；打包小修：贝壳图标、Inno Setup 安装包（免安装 zip 仍保留） |
 
 下载统一走 [releases/latest](https://github.com/yueling0712/shell-agent/releases/latest)，历史包不再保留。
 
