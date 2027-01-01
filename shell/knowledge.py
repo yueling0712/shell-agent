@@ -1,0 +1,86 @@
+"""本地知识库：把对话语料做成 TF-IDF 检索索引，用来给闲聊兜底找最合适的回答。
+
+完全是本机计算，不含任何外部模型。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from pathlib import Path
+
+import numpy as np
+
+_PUNCT_RE = re.compile(r"[\s，。！？、,.!?；;：:“”\"'（）()\[\]【】<>《》~…—\-]+")
+
+
+def _grams(text: str) -> list[str]:
+    clean = _PUNCT_RE.sub("", text).lower()
+    grams = list(clean)
+    grams += [clean[i:i + 2] for i in range(len(clean) - 1)]
+    return grams
+
+
+class KnowledgeBase:
+    def __init__(self, items: list[dict]):
+        self.items = [it for it in items if it.get("q") and it.get("a")]
+        self.vocab: dict[str, int] = {}
+        self.idf: np.ndarray | None = None
+        self.matrix: np.ndarray | None = None
+        if self.items:
+            self._build()
+
+    def _build(self):
+        docs = [_grams(it["q"]) for it in self.items]
+        df: dict[str, int] = {}
+        for doc in docs:
+            for term in set(doc):
+                df[term] = df.get(term, 0) + 1
+        self.vocab = {term: i for i, term in enumerate(sorted(df))}
+        n = len(docs)
+        self.idf = np.array([math.log((n + 1) / (df[t] + 1)) + 1.0 for t in self.vocab])
+        mat = np.zeros((n, len(self.vocab)), dtype=np.float32)
+        for row, doc in enumerate(docs):
+            for term in doc:
+                mat[row, self.vocab[term]] += 1.0
+        mat *= self.idf
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        self.matrix = mat / norms
+
+    def _vectorize(self, text: str) -> np.ndarray:
+        vec = np.zeros(len(self.vocab), dtype=np.float32)
+        for term in _grams(text):
+            idx = self.vocab.get(term)
+            if idx is not None:
+                vec[idx] += 1.0
+        vec *= self.idf
+        norm = np.linalg.norm(vec)
+        return vec / norm if norm else vec
+
+    def search(self, query: str, top_k: int = 3) -> list[tuple[float, dict]]:
+        if self.matrix is None or not self.vocab:
+            return []
+        vec = self._vectorize(query)
+        if not vec.any():
+            return []
+        scores = self.matrix @ vec
+        order = np.argsort(-scores)[:top_k]
+        return [(float(scores[i]), self.items[i]) for i in order if scores[i] > 0]
+
+    def best(self, query: str) -> tuple[float, dict] | tuple[float, None]:
+        hits = self.search(query, top_k=1)
+        if hits:
+            return hits[0]
+        return 0.0, None
+
+
+def load_dialogues(path: str | Path) -> list[dict]:
+    items = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                items.append(json.loads(line))
+    return items
