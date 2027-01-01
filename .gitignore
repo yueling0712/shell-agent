@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+dist/
+build/Shell/
+.venv/
+.DS_Store
+models/shelllm.npz
+models/intent.npz
