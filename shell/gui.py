@@ -81,7 +81,7 @@ class ShellGUI:
         self.status.pack(side="right", padx=18)
 
         body = tk.Frame(self.root, bg=BG)
-        body.pack(fill="both", expand=True)
+        # 注意：body 必须在底部输入栏之后 pack，否则它会把输入栏挤到窗口外面
 
         self.chat = tk.Text(body, bg=BG, fg=FG, bd=0, highlightthickness=0,
                             wrap="word", padx=18, pady=14, spacing1=2, spacing3=6,
@@ -140,6 +140,8 @@ class ShellGUI:
                       activebackground=PANEL, activeforeground=FG, bd=0,
                       relief="flat", font=(self.family, 9), cursor="hand2",
                       padx=6).pack(side="right")
+
+        body.pack(fill="both", expand=True)
 
     # ------------------------------------------------------------------
     # 消息
