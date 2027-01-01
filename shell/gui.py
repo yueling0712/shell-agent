@@ -14,6 +14,7 @@ from tkinter import filedialog, font as tkfont
 
 from .agent import ShellAgent
 from .config import APP_NAME, MAX_CONTEXT_TURNS, VERSION, resource_path
+from .dropfiles import classify, parse_drop
 from .sessions import Session, SessionStore
 from .widgets import (PillButton, ask_text, ask_yes_no, bubble_canvas, popup_menu,
                       show_message)
@@ -77,7 +78,7 @@ class ShellGUI:
     def __init__(self, workspace: str | None = None,
                  store: SessionStore | None = None,
                  session: Session | None = None):
-        self.root = tk.Tk()
+        self.root = self._make_root()
         self.root.title(f"{APP_NAME} · 本地 agent")
         self.root.configure(bg=BG)
         self.root.geometry("1080x720")
@@ -106,13 +107,97 @@ class ShellGUI:
             self.sessions.insert(0, self.session)
 
         self.agent = ShellAgent(workspace=workspace, on_event=self._on_agent_event)
+        self.agent.on_outside_access = self._ask_outside
         self._load_history()
 
         self._build_ui()
+        self.drop_ok = self._enable_drop()
         self._render_messages()
         self.root.after(80, self._poll)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.bind("<Control-n>", lambda e: self._new_session())
+
+    # ------------------------------------------------------------------
+    # 拖放
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _make_root():
+        """装了 tkinterdnd2 就用它的根窗口（能接住拖进来的文件），否则退回普通 Tk。"""
+        try:
+            from tkinterdnd2 import TkinterDnD
+            return TkinterDnD.Tk()
+        except Exception:
+            return tk.Tk()
+
+    def _enable_drop(self) -> bool:
+        try:
+            from tkinterdnd2 import DND_FILES
+            self.root.drop_target_register(DND_FILES)
+            self.root.dnd_bind("<<Drop>>", self._on_drop)
+            return True
+        except Exception:
+            return False
+
+    def _on_drop(self, event):
+        """把文件拖进窗口：文本文件直接读，目录就切工作目录。"""
+        if self.busy:
+            return "break"
+        paths = parse_drop(getattr(event, "data", ""))
+        if not paths:
+            return "break"
+        for path in paths:
+            info = classify(path, self.agent.workspace)
+            if info["kind"] == "missing":
+                self._notice(f"拖进来的「{path}」找不到：{info['reason']}", warn=True)
+            elif info["kind"] == "dir":
+                self.agent.set_workspace(info["path"])
+                self._notice(f"工作目录切到：{info['path']}")
+            elif not info["text_ok"]:
+                self._notice(f"跳过 {Path(info['path']).name}：{info['reason']}", warn=True)
+            else:
+                self._open_dropped(info["path"], info["inside"])
+        return "break"
+
+    def _confirm_outside(self, target: Path) -> bool:
+        """在工作目录外的文件上弹一次授权，同意了就记进本次对话的白名单。"""
+        ok = ask_yes_no(self.root, "读工作目录外的文件",
+                        f"{target}\n\n只对本次对话有效；换会话或清空对话后就失效。",
+                        ok_text="允许读取", cancel_text="不用了", family=self.family)
+        if ok:
+            self.agent.allowed_files.add(str(target))
+        return ok
+
+    def _open_dropped(self, path: str, inside: bool):
+        """拖进来的文件当成一次「读它」：用户消息 + shell 的回答都落进会话。"""
+        target = Path(path).resolve()
+        if not inside and str(target) not in self.agent.allowed_files \
+                and not self._confirm_outside(target):
+            self._notice(f"没读「{Path(path).name}」：它在工作目录外，你点了不用。"
+                         f"想读的话再拖一次并点「允许读取」，或把工作目录切到它所在的位置。",
+                         warn=True)
+            return
+        # 会话里只显示文件名（路径太长，当了标题会很难看）；真正的路径直接交给 agent
+        msg = self.session.add("user", f"读一下这个文件：{Path(path).name}")
+        self._draw_user(msg)
+        reply = self.agent.open_file(path)
+        out = self.session.add("shell", reply.text.rstrip(), self._meta_text(reply))
+        self._draw_shell(out)
+        self._persist()
+        self._refresh_list()
+
+    def _ask_outside(self, path) -> bool:
+        """问一句：这个目录外的文件能不能读。
+
+        聊天是在后台线程里跑的，弹窗必须回主线程做，所以用队列 + 事件等结果；
+        如果本来就在主线程（拖放），直接弹，不然会自己等自己。
+        """
+        target = Path(path)
+        if threading.current_thread() is threading.main_thread():
+            return self._confirm_outside(target)
+        box = {"path": target, "result": False, "done": threading.Event()}
+        self.queue.put(("ask_outside", box))
+        box["done"].wait(180)
+        return bool(box["result"])
 
     # ------------------------------------------------------------------
     # 界面
@@ -373,6 +458,7 @@ class ShellGUI:
 
     def _switch_to(self, session: Session):
         self._persist()
+        self.agent.clear_permissions()
         self.session = session
         self._load_history()
         self._render_messages()
@@ -454,8 +540,22 @@ class ShellGUI:
     def _insert_message(self, msg):
         if msg.role == "user":
             self._draw_user(msg)
+        elif msg.text.lstrip().startswith(("· ", "！ ")):
+            self._draw_notice(msg)
         else:
             self._draw_shell(msg)
+
+    def _draw_notice(self, msg):
+        """系统提示：没有头像行，只有一行灰字（警告用黄字）。"""
+        tag = "warn" if msg.text.lstrip().startswith("！ ") else "meta"
+        self._append(msg.text.rstrip() + "\n\n", tag)
+
+    def _notice(self, text: str, warn: bool = False):
+        """界面上的一句提示，写进会话里（重排、切会话都还在）。"""
+        msg = self.session.add("shell", ("！ " if warn else "· ") + text.strip())
+        self._insert_message(msg)
+        self._persist()
+        self._refresh_list()
 
     def _chat_width(self) -> int:
         w = self.chat.winfo_width()
@@ -505,6 +605,7 @@ class ShellGUI:
             "我是跑在你这台电脑上的本地 agent：模型自己训练，推理不联网。\n"
             "可以陪你聊天、联网查资料、在工作目录里建和改文件。\n"
             f"工作目录：{self.agent.workspace}\n"
+            "把文件拖进窗口就能让我读它；目录外的会先问你一句。\n"
             "左侧每个会话各记各的上下文，关掉软件再打开也还在。输入 /help 看全部用法。\n\n",
             "shell")
 
@@ -562,6 +663,10 @@ class ShellGUI:
                 elif kind == "event":
                     level, msg = payload
                     self._append(f"· {msg}\n\n", "warn" if level == "warn" else "meta")
+                elif kind == "ask_outside":
+                    box = payload
+                    box["result"] = self._confirm_outside(Path(box["path"]))
+                    box["done"].set()
                 elif kind == "error":
                     self._append(f"出错了：{payload}\n\n", "warn")
                     self._idle()
@@ -624,7 +729,7 @@ class ShellGUI:
     def _clear(self):
         if self.busy:
             return
-        self.agent.reset()
+        self.agent.reset()   # 顺带收回目录外的读取授权
         self.session.clear()
         self._persist()
         self._render_messages()
@@ -640,7 +745,7 @@ class ShellGUI:
         path = filedialog.askdirectory(title="选择工作目录", initialdir=str(self.agent.workspace))
         if path:
             self.agent.set_workspace(path)
-            self._append(f"工作目录已切换到：{path}\n\n", "meta")
+            self._notice(f"工作目录已切换到：{path}")
 
     def _open_dir(self):
         path = str(self.agent.workspace)
