@@ -10,11 +10,12 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, font as tkfont, messagebox, simpledialog
+from tkinter import filedialog, font as tkfont
 
 from .agent import ShellAgent
 from .config import APP_NAME, MAX_CONTEXT_TURNS, VERSION, resource_path
 from .sessions import Session, SessionStore
+from .widgets import PillButton, ask_text, ask_yes_no, popup_menu, show_message
 
 BG = "#12141a"
 PANEL = "#181b23"
@@ -34,7 +35,7 @@ WARN = "#f0b429"
 
 PLACEHOLDER = "说点什么 · Enter 发送，Shift+Enter 换行"
 SESSION_HELP = ("\n\n【会话】左侧列表每个会话各记各的上下文，点一下切过去；Ctrl+N 开新会话；"
-                "列表左下角可以改名、删除。\n"
+                "在会话条目上右键可以改名或删除。\n"
                 "会话存在 ~/ShellAgent/sessions/（一个会话一个 JSON），关掉软件再打开还在。")
 
 
@@ -147,12 +148,10 @@ class ShellGUI:
                                     font=(self.family, 8))
         self.count_label.pack(side="right")
 
-        new_btn = tk.Button(side, text="＋ 新会话", command=self._new_session,
-                            bg=ACCENT, fg="#ffffff", activebackground="#3b76e0",
-                            activeforeground="#ffffff", bd=0, relief="flat",
-                            font=(self.family, 10, "bold"), cursor="hand2", pady=7)
+        new_btn = PillButton(side, "＋ 新会话", self._new_session, family=self.family,
+                             size=10, kind="primary", height=36, radius=10,
+                             background=SIDE_BG)
         new_btn.pack(fill="x", padx=12, pady=(0, 10))
-        self._hover(new_btn, ACCENT, "#3b76e0")
 
         self.list_canvas = tk.Canvas(side, bg=SIDE_BG, bd=0, highlightthickness=0,
                                      yscrollincrement=18)
@@ -166,14 +165,9 @@ class ShellGUI:
         self.list_canvas.bind("<Button-4>", lambda e: self.list_canvas.yview_scroll(-1, "units"))
         self.list_canvas.bind("<Button-5>", lambda e: self.list_canvas.yview_scroll(1, "units"))
 
-        ops = tk.Frame(side, bg=SIDE_BG)
-        ops.pack(fill="x", padx=10, pady=(6, 12))
-        for text, cmd in (("改名", self._rename_session), ("删除", self._delete_session)):
-            b = tk.Button(ops, text=text, command=cmd, bg=SIDE_BG, fg=DIM,
-                          activebackground=SIDE_BG, activeforeground=FG, bd=0,
-                          relief="flat", font=(self.family, 9), cursor="hand2", padx=8, pady=2)
-            b.pack(side="left", padx=(0, 6))
-            self._hover(b, SIDE_BG, HOVER_BG, fg_on=MUTED)
+        tip = tk.Label(side, text="右键会话可改名 / 删除", bg=SIDE_BG, fg="#4d5563",
+                       font=(self.family, 8))
+        tip.pack(side="bottom", pady=(0, 10))
 
         tk.Frame(main, bg=LINE, width=1).pack(side="left", fill="y")
 
@@ -184,6 +178,7 @@ class ShellGUI:
         # 先 pack 底部输入栏，再让聊天区占剩下的空间
         bottom = tk.Frame(right, bg=PANEL)
         bottom.pack(fill="x", side="bottom")
+        tk.Frame(right, bg=LINE, height=1).pack(fill="x", side="bottom")
 
         wrap = tk.Frame(bottom, bg=PANEL)
         wrap.pack(fill="x", padx=16, pady=(12, 6))
@@ -199,11 +194,10 @@ class ShellGUI:
         self.input.bind("<FocusIn>", self._on_focus_in)
         self.input.bind("<FocusOut>", self._on_focus_out)
 
-        self.send_btn = tk.Button(wrap, text="发送", command=self._send, bg=ACCENT, fg="#ffffff",
-                                  activebackground="#3b76e0", activeforeground="#ffffff",
-                                  bd=0, relief="flat", font=(self.family, 10, "bold"),
-                                  width=8, cursor="hand2", padx=6, pady=8)
-        self.send_btn.pack(side="right", padx=(12, 0), fill="y")
+        self.send_btn = PillButton(wrap, "发送", self._send, family=self.family, size=10,
+                                   kind="primary", height=42, radius=10, pad=20,
+                                   background=PANEL)
+        self.send_btn.pack(side="right", padx=(12, 0))
 
         bar = tk.Frame(bottom, bg=PANEL)
         bar.pack(fill="x", padx=16, pady=(0, 12))
@@ -214,11 +208,9 @@ class ShellGUI:
 
         for text, cmd in (("清空", self._clear), ("模型信息", self._model_info),
                           ("切换目录", self._change_dir), ("打开目录", self._open_dir)):
-            b = tk.Button(bar, text=text, command=cmd, bg=PANEL, fg=DIM,
-                          activebackground=PANEL, activeforeground=FG, bd=0,
-                          relief="flat", font=(self.family, 9), cursor="hand2", padx=7, pady=1)
-            b.pack(side="right", padx=(4, 0))
-            self._hover(b, PANEL, HOVER_BG, fg_on=MUTED)
+            b = PillButton(bar, text, cmd, family=self.family, size=9, kind="ghost",
+                           height=26, radius=13, background=PANEL)
+            b.pack(side="right", padx=(6, 0))
 
         body = tk.Frame(right, bg=BG)
         self.chat = tk.Text(body, bg=BG, fg=FG, bd=0, highlightthickness=0,
@@ -234,7 +226,7 @@ class ShellGUI:
         self.chat.tag_configure("user_name", foreground=ACCENT,
                                 font=(self.family, 9, "bold"), justify="right")
         self.chat.tag_configure("user", background=USER_BG, foreground=FG,
-                                lmargin1=96, lmargin2=96, justify="right",
+                                lmargin1=96, lmargin2=96, rmargin=14, justify="right",
                                 font=(self.family, 11), spacing1=5, spacing3=12)
         self.chat.tag_configure("shell_name", foreground=OK,
                                 font=(self.family, 9, "bold"))
@@ -251,14 +243,8 @@ class ShellGUI:
         self._show_placeholder()
 
     # ------------------------------------------------------------------
-    # 悬停 / 输入框提示
+    # 输入框提示
     # ------------------------------------------------------------------
-    @staticmethod
-    def _hover(btn: tk.Button, normal: str, hot: str, fg_on: str | None = None):
-        base_fg = btn.cget("fg")
-        btn.bind("<Enter>", lambda e: btn.configure(bg=hot, fg=fg_on or base_fg))
-        btn.bind("<Leave>", lambda e: btn.configure(bg=normal, fg=base_fg))
-
     def _on_key(self, event=None):
         if self._placeholder_on:
             self.input.delete("1.0", "end")
@@ -342,6 +328,7 @@ class ShellGUI:
         group = [row, box, title, when]
         for w in group:
             w.bind("<Button-1>", lambda e, sess=s: self._pick_session(sess))
+            w.bind("<Button-3>", lambda e, sess=s: self._row_menu(e, sess))
         if not active:
             for w in group:
                 w.bind("<Enter>", lambda e, g=group: self._paint(g, HOVER_BG))
@@ -370,6 +357,16 @@ class ShellGUI:
             return
         self._switch_to(session)
 
+    def _row_menu(self, event, session: Session):
+        """右键会话：改名 / 删除。"""
+        if self.busy:
+            return
+        self._menu = popup_menu(self.root, event, [
+            ("改名", lambda: self._rename_session(session)),
+            (None, None),
+            ("删除", lambda: self._delete_session(session), "danger"),
+        ], family=self.family)
+
     def _switch_to(self, session: Session):
         self._persist()
         self.session = session
@@ -385,38 +382,49 @@ class ShellGUI:
         self.sessions.insert(0, fresh)
         self._switch_to(fresh)
 
-    def _rename_session(self):
+    def _rename_session(self, session: Session | None = None):
         if self.busy:
             return
-        name = simpledialog.askstring("会话改名", "名称：",
-                                      initialvalue=self.session.title, parent=self.root)
+        session = session or self.session
+        name = ask_text(self.root, "会话改名", "", initial=session.title,
+                        ok_text="保存", family=self.family)
         if name and name.strip():
-            self.session.title = name.strip()[:24]
-            self._persist()
+            session.title = name.strip()[:24]
+            self._persist_session(session)
             self._refresh_list()
 
-    def _delete_session(self):
+    def _delete_session(self, session: Session | None = None):
         if self.busy:
             return
-        if not messagebox.askyesno("删除会话",
-                                   f"删掉「{self.session.title}」？\n它的记录会从磁盘上删除，找不回来。",
-                                   parent=self.root):
+        session = session or self.session
+        if not ask_yes_no(self.root, "删除会话",
+                          f"删掉「{session.title}」？\n它的记录会从磁盘上删除，找不回来。",
+                          ok_text="删除", cancel_text="留着", danger=True,
+                          family=self.family):
             return
-        self.store.delete(self.session)
-        self.sessions = [s for s in self.sessions if s.id != self.session.id]
+        current = session.id == self.session.id
+        try:
+            self.store.delete(session)
+        except OSError as exc:
+            show_message(self.root, "删不掉", str(exc), family=self.family)
+        self.sessions = [s for s in self.sessions if s.id != session.id]
         if not self.sessions:
             self.sessions = [self.store.new()]
-        self.session = self.sessions[0]
-        self._load_history()
-        self._render_messages()
+        if current:
+            self.session = self.sessions[0]
+            self._load_history()
+            self._render_messages()
         self._refresh_list()
 
-    def _persist(self):
-        if self.session.messages:
+    def _persist_session(self, session: Session):
+        if session.messages:
             try:
-                self.store.save(self.session)
+                self.store.save(session)
             except OSError as exc:
                 self._append(f"· 会话没存上：{exc}\n\n", "warn")
+
+    def _persist(self):
+        self._persist_session(self.session)
 
     # ------------------------------------------------------------------
     # 消息渲染
@@ -494,7 +502,8 @@ class ShellGUI:
         self._persist()
         self._refresh_list()
         self.busy = True
-        self.send_btn.configure(state="disabled", text="思考", bg="#2c3444", fg=DIM)
+        self.send_btn.set_text("思考")
+        self.send_btn.set_enabled(False)
         self.hint.configure(text="正在处理…", fg=MUTED)
 
         def work():
@@ -569,7 +578,8 @@ class ShellGUI:
 
     def _idle(self):
         self.busy = False
-        self.send_btn.configure(state="normal", text="发送", bg=ACCENT, fg="#ffffff")
+        self.send_btn.set_text("发送")
+        self.send_btn.set_enabled(True)
         self.hint.configure(text="Enter 发送 · Shift+Enter 换行 · Ctrl+N 新会话", fg=DIM)
         self.input.focus_set()
         st = self.agent.stats()
@@ -609,7 +619,7 @@ class ShellGUI:
             else:
                 subprocess.Popen(["xdg-open", path])
         except Exception as exc:
-            messagebox.showwarning("打开目录失败", str(exc))
+            show_message(self.root, "打开目录失败", str(exc), family=self.family)
 
     def _close(self):
         self._persist()
