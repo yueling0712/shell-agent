@@ -1,0 +1,470 @@
+"""ShellAgent —— 把自研模型、本地知识库和工具串起来的那一层。
+
+一句话：意图由本地小模型判断，闲聊由本地语言模型生成，
+查资料 / 读写文件由内置工具完成，全程不联网也不用任何第三方大模型。
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .config import (GENERATE_MAX_TOKENS, INTENT_FILE, KNOWLEDGE_FILE,
+                     MAX_CONTEXT_TURNS, MODEL_FILE, VERSION, VOCAB_FILE,
+                     default_workspace, resource_path)
+from .intent import INTENT_CN, IntentModel
+from .knowledge import KnowledgeBase, load_dialogues
+from .model import ShellLM
+from .tokenizer import CharTokenizer
+from .tools import files, web
+
+FILE_EXT = r"(?:txt|md|markdown|py|json|jsonl|csv|log|html|htm|css|js|bat|cmd|ps1|yml|yaml|ini|toml|xml|java|c|cpp|h|go|rs|sh)"
+URL_RE = re.compile(r"https?://[^\s，。、；！？）)】\]\"']+", re.I)
+FILE_RE = re.compile(r"([\w\u4e00-\u9fff][\w\u4e00-\u9fff\-./\\]*\." + FILE_EXT + r")\b", re.I)
+QUOTE_RE = re.compile(r"[「『“\"'](.+?)[」』”\"']", re.S)
+AFTER_RE = re.compile(r"(?:内容是|内容为|内容|写下|写上|写|记录|保存)[:：是为]?\s*(.+)", re.S)
+EDIT_RE = re.compile(r"(?:把|将)(.+?)(?:改成|改为|替换成|替换为|换成|修改成|修改为)(.+)", re.S)
+
+_STRIP_LEAD = ["请帮我", "帮我", "麻烦你", "麻烦", "可以帮我", "能不能帮我", "能不能", "你可以",
+               "请", "你帮我", "现在", "稍微"]
+_STRIP_VERB = ["查一下", "查一查", "查查", "查询", "搜索一下", "搜一下", "搜一搜", "搜索", "搜",
+               "百度一下", "百度", "谷歌一下", "联网查", "联网搜索", "网上搜", "找一下", "找找", "找",
+               "看一下", "看看", "了解一下", "告诉我", "查", "搜下"]
+_STRIP_TAIL = ["可以吗", "好吗", "吧", "呢", "啊", "呀", "吗", "一下", "。"]
+
+IDENTITY_TEXT = (
+    "我是 shell，运行在你这台电脑上的本地智能体。\n"
+    "• 语言模型：ShellLM（自研，{params} 参数，纯 NumPy 推理）\n"
+    "• 意图理解：ShellIntent（自研小分类器，{intents} 个意图）\n"
+    "• 工具：联网搜索 / 网页正文抽取 / 本地文件读写改\n"
+    "我不调用任何在线大模型，断网也能聊天，只有查资料时才需要联网。"
+)
+
+HELP_TEXT = f"""我是 shell（v{VERSION}），一个本地跑的 agent。你可以这样用我：
+
+【闲聊】随便说，比如「今天有点累」「讲个笑话」。
+【查资料】「帮我查一下 Python 的 asyncio 怎么用」——我会联网搜网页并把摘要列出来。
+【读网页】直接贴链接：「看看 https://example.com 写了什么」。
+【建文件】「新建一个文件叫 笔记.md，内容是今天要做的事…」。
+【读文件】「读一下 笔记.md」。
+【改文件】「把 笔记.md 里的 明天 改成 今天」。
+【看目录】「列出工作目录的文件」。
+
+命令（在输入框里以 / 开头）：
+  /help   帮助
+  /files  列出工作目录
+  /ws 路径   切换工作目录
+  /model  查看模型信息
+  /clear  清空当前对话
+
+工作目录之外的文件我不会碰，删除操作会先问你一次。"""
+
+SCAFFOLDS = {
+    "py": '"""新建的 Python 脚本。"""\n\n\ndef main():\n    print("hello from shell")\n\n\nif __name__ == "__main__":\n    main()\n',
+    "html": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>新建页面</title>\n</head>\n<body>\n  <h1>Hello from shell</h1>\n</body>\n</html>\n",
+    "json": "{\n  \"name\": \"shell\",\n  \"version\": \"" + VERSION + "\"\n}\n",
+    "css": "body {\n  font-family: system-ui, sans-serif;\n}\n",
+    "js": "console.log(\"hello from shell\");\n",
+    "bat": "@echo off\nchcp 65001 > nul\necho hello from shell\npause\n",
+    "yml": "# 由 shell 生成\nname: shell\n",
+    "yaml": "# 由 shell 生成\nname: shell\n",
+}
+
+
+@dataclass
+class Step:
+    tool: str
+    args: dict
+    ok: bool
+    detail: str
+    elapsed: float = 0.0
+
+
+@dataclass
+class Reply:
+    text: str
+    intent: str = "chat"
+    source: str = "rule"          # kb / lm / tool / rule
+    steps: list[Step] = field(default_factory=list)
+    confidence: float = 0.0
+
+
+def _strip_query(text: str) -> str:
+    q = text.strip()
+    for _ in range(3):
+        changed = False
+        for pat in _STRIP_LEAD:
+            if q.startswith(pat):
+                q = q[len(pat):].strip(" ，,：:")
+                changed = True
+        for pat in _STRIP_VERB:
+            if q.startswith(pat):
+                q = q[len(pat):].strip(" ，,：:下的")
+                changed = True
+        if not changed:
+            break
+    for pat in _STRIP_TAIL:
+        if q.endswith(pat) and len(q) > len(pat):
+            q = q[:-len(pat)]
+    return q.strip(" ，,。:：")
+
+
+def _extract_filename(text: str) -> str:
+    quoted = QUOTE_RE.findall(text)
+    for cand in quoted:
+        if re.search(r"\." + FILE_EXT + r"$", cand.strip(), re.I):
+            return cand.strip()
+    names = FILE_RE.findall(text)
+    if names:
+        name = max(names, key=len)
+        name = name.split("里的")[0]
+        return name.strip()
+    return ""
+
+
+def _extract_content(text: str) -> str:
+    spans = QUOTE_RE.findall(text)
+    for s in spans:
+        if len(s) > 0 and not re.search(r"\." + FILE_EXT + r"$", s.strip(), re.I):
+            return s
+    m = AFTER_RE.search(text)
+    if m:
+        content = m.group(1).strip()
+        content = re.sub(r"^(叫|为|是)\s*", "", content)
+        content = re.sub(r"^[\w\-./]+\.(" + FILE_EXT + r")", "", content, flags=re.I).strip(" ，,：:")
+        if content:
+            return content
+    return ""
+
+
+class ShellAgent:
+    def __init__(self, workspace: str | Path | None = None,
+                 model_dir: str | Path | None = None,
+                 search_engine: str = "bing", searx_base: str = "",
+                 on_event=None):
+        self.workspace = files.ensure_workspace(workspace or default_workspace())
+        self.model_dir = Path(model_dir) if model_dir else resource_path("models")
+        self.search_engine = search_engine
+        self.searx_base = searx_base
+        self.on_event = on_event
+        self.history: list[tuple[str, str]] = []
+        self.last_error = ""
+
+        self.tok: CharTokenizer | None = None
+        self.lm: ShellLM | None = None
+        self.intent: IntentModel | None = None
+        self.kb: KnowledgeBase | None = None
+        self._load()
+
+    # ------------------------------------------------------------------
+    # 加载
+    # ------------------------------------------------------------------
+    def _load(self):
+        md = self.model_dir
+        try:
+            self.tok = CharTokenizer.load(str(md / VOCAB_FILE))
+            self.lm = ShellLM.load(str(md / MODEL_FILE))
+        except Exception as exc:  # 模型缺失时降级为知识库模式
+            self.last_error = f"语言模型未加载（{exc.__class__.__name__}），已降级为检索模式"
+            self.tok, self.lm = None, None
+            if self.on_event:
+                self.on_event("warn", self.last_error)
+        try:
+            self.intent = IntentModel.load(md / INTENT_FILE)
+        except Exception as exc:
+            self.intent = None
+            if self.on_event:
+                self.on_event("warn", f"意图模型未加载：{exc}")
+        try:
+            self.kb = KnowledgeBase(load_dialogues(resource_path("data", KNOWLEDGE_FILE)))
+        except Exception as exc:
+            self.kb = None
+            if self.on_event:
+                self.on_event("warn", f"知识库未加载：{exc}")
+
+    # ------------------------------------------------------------------
+    # 状态
+    # ------------------------------------------------------------------
+    def stats(self) -> dict:
+        return {
+            "workspace": str(self.workspace),
+            "params": self.lm.num_params() if self.lm else 0,
+            "vocab": len(self.tok) if self.tok else 0,
+            "kb_items": len(self.kb.items) if self.kb else 0,
+            "model_ok": self.lm is not None,
+            "intent_ok": self.intent is not None,
+            "version": VERSION,
+        }
+
+    def reset(self):
+        self.history.clear()
+
+    def set_workspace(self, path: str) -> Path:
+        self.workspace = files.ensure_workspace(Path(path).expanduser())
+        return self.workspace
+
+    # ------------------------------------------------------------------
+    # 主入口
+    # ------------------------------------------------------------------
+    def chat(self, text: str) -> Reply:
+        text = (text or "").strip()
+        if not text:
+            return Reply("说点什么吧，我听着。", "empty")
+
+        if text.startswith("/"):
+            return self._command(text)
+
+        intent, conf = self._predict(text)
+        reply = self._dispatch(intent, text, conf)
+        self.history.append(("用户", text))
+        self.history.append(("Shell", reply.text))
+        self.history = self.history[-MAX_CONTEXT_TURNS * 2:]
+        return reply
+
+    def _predict(self, text: str) -> tuple[str, float]:
+        url = URL_RE.search(text)
+        if url and not FILE_RE.search(text):
+            return "web_fetch", 0.99
+        if self.intent is None:
+            return self._rule_intent(text), 0.5
+        intent, conf = self.intent.predict(text)
+        rule = self._rule_intent(text)
+        # 规则命中的强信号优先（模型小，遇到生僻说法会退化到闲聊）
+        if rule and conf < 0.55:
+            return rule, max(conf, 0.6)
+        return intent, conf
+
+    @staticmethod
+    def _rule_intent(text: str) -> str:
+        if re.search(r"(列出|看看|查看|有哪些).{0,6}(文件|目录|夹子)|^ls$|ls\s", text, re.I):
+            return "file_list"
+        if re.search(r"(新建|创建|生成|写|保存|存成|输出).{0,8}(文件|脚本|页面|文档)|\.(?:txt|md|py|json|html)\b", text, re.I) \
+                and not re.search(r"(读取|读一下|打开|改成|替换)", text):
+            if re.search(r"(新建|创建|生成|写一个|写到|保存|存成|输出)", text):
+                return "file_write"
+        if re.search(r"(读取|读一下|念一下|打开|显示|打印).{0,6}(文件|\.(?:txt|md|py|json))", text, re.I):
+            return "file_read"
+        if re.search(r"(修改|改一下|改成|替换|追加|更新|删掉|删除)", text) and \
+                re.search(r"\.(?:txt|md|py|json|html|csv|log)\b|文件", text, re.I):
+            return "file_edit"
+        if re.search(r"(搜|查|联网|百度|谷歌|找一下|最新|新闻|天气|价格)", text):
+            return "web_search"
+        return ""
+
+    def _dispatch(self, intent: str, text: str, conf: float) -> Reply:
+        handler = {
+            "web_search": self._do_search,
+            "web_fetch": self._do_fetch,
+            "file_write": self._do_write,
+            "file_read": self._do_read,
+            "file_edit": self._do_edit,
+            "file_list": self._do_list,
+            "identity": self._do_identity,
+            "help": self._do_help,
+        }.get(intent, self._do_chat)
+        try:
+            reply = handler(text, conf)
+        except (files.WorkspaceError, web.SearchError) as exc:
+            reply = Reply(f"没做成：{exc}", intent, "tool", confidence=conf)
+        except Exception as exc:
+            reply = Reply(f"出错了：{exc.__class__.__name__}: {exc}", intent, "tool",
+                          confidence=conf)
+        reply.intent = intent
+        reply.confidence = conf
+        return reply
+
+    # ------------------------------------------------------------------
+    # 闲聊
+    # ------------------------------------------------------------------
+    def _do_chat(self, text: str, conf: float) -> Reply:
+        kb_score, item = self.kb.best(text) if self.kb else (0.0, None)
+
+        generated = self._generate(text)
+        if generated:
+            if kb_score < 0.75:
+                return Reply(generated, "chat", "lm", confidence=conf)
+        if item is not None and kb_score >= 0.32:
+            return Reply(item["a"], "chat", "kb", confidence=conf)
+        if generated:
+            return Reply(generated, "chat", "lm", confidence=conf)
+        return Reply("这句话我还没学会怎么接，你可以说得具体一点，"
+                     "或者让我联网查点东西。", "chat", "rule", confidence=conf)
+
+    def _generate(self, text: str) -> str:
+        if not (self.lm and self.tok):
+            return ""
+        ctx = self.lm.max_seq
+        prompt = ""
+        for role, said in self.history[-MAX_CONTEXT_TURNS * 2:]:
+            prompt += f"{role}：{said}\n"
+        prompt += f"用户：{text}\nShell："
+        ids = self.tok.encode(prompt)[-ctx:]
+        if not ids:
+            return ""
+        out = self.lm.generate(ids, max_new_tokens=GENERATE_MAX_TOKENS, temperature=0.8,
+                               top_k=18, stop_tokens=self.tok.stop_ids, seed=None,
+                               repetition_penalty=1.2)
+        said = self.tok.decode(out).strip()
+        said = re.split(r"\n|用户：|Shell：", said)[0].strip()
+        said = said.strip("：: 　")
+        if len(said) < 2 or said in text or text in said and len(said) <= len(text) + 1:
+            return ""
+        if said and said[-1] not in "。！？!?…~）)":
+            said += "。"
+        return said
+
+    # ------------------------------------------------------------------
+    # 身份 / 帮助
+    # ------------------------------------------------------------------
+    def _do_identity(self, text: str, conf: float) -> Reply:
+        if self.kb:
+            score, item = self.kb.best(text)
+            if item and score >= 0.5:
+                return Reply(item["a"], "identity", "kb")
+        st = self.stats()
+        return Reply(IDENTITY_TEXT.format(params=f"{st['params']:,}",
+                                         intents=len(INTENT_CN)), "identity", "rule")
+
+    def _do_help(self, text: str, conf: float) -> Reply:
+        return Reply(HELP_TEXT, "help", "rule")
+
+    # ------------------------------------------------------------------
+    # 联网
+    # ------------------------------------------------------------------
+    def _do_search(self, text: str, conf: float) -> Reply:
+        query = _strip_query(URL_RE.sub("", text))
+        if len(query) < 2:
+            return Reply("你想让我查什么？把关键词说清楚一点，我就去搜。", "web_search")
+        t0 = time.time()
+        results = web.search(query, engine=self.search_engine, count=5,
+                             searx_base=self.searx_base)
+        step = Step("web_search", {"query": query, "engine": self.search_engine},
+                    True, f"{len(results)} 条结果", time.time() - t0)
+        lines = [f"我搜了「{query}」，拿到 {len(results)} 条结果：", ""]
+        for i, r in enumerate(results, 1):
+            lines.append(f"{i}. {r['title']}")
+            if r.get("snippet"):
+                snippet = r["snippet"]
+                if len(snippet) > 110:
+                    snippet = snippet[:110] + "…"
+                lines.append(f"   {snippet}")
+            lines.append(f"   {r['url']}")
+        lines.append("")
+        lines.append("想让我把某一条的正文读出来，把链接发我，或者说「读第1条」。")
+        return Reply("\n".join(lines), "web_search", "tool", steps=[step])
+
+    def _do_fetch(self, text: str, conf: float) -> Reply:
+        m = URL_RE.search(text)
+        if not m:
+            return Reply("把网址贴给我，我就能读它的正文。", "web_fetch")
+        url = m.group(0).rstrip(".,;")
+        t0 = time.time()
+        page = web.fetch_page(url)
+        step = Step("web_fetch", {"url": url}, True, f"{len(page['text'])} 字", time.time() - t0)
+        body = page["text"]
+        shown = body[:900] + ("…" if len(body) > 900 else "")
+        text_out = (f"【{page['title']}】\n{url}\n\n{shown}\n\n"
+                    f"（正文共 {len(body)} 字，先给你前面这部分；要全文的话我再截。）")
+        return Reply(text_out, "web_fetch", "tool", steps=[step])
+
+    # ------------------------------------------------------------------
+    # 文件
+    # ------------------------------------------------------------------
+    def _do_write(self, text: str, conf: float) -> Reply:
+        name = _extract_filename(text) or "note.txt"
+        content = _extract_content(text)
+        if not content:
+            ext = Path(name).suffix.lower().lstrip(".")
+            content = SCAFFOLDS.get(ext, "")
+            if not content:
+                return Reply(f"文件可以建，但你还得告诉我写什么。比如：\n"
+                             f"新建 {name}，内容是「…」", "file_write")
+        append = bool(re.search(r"(追加|接着写|在后面加)", text))
+        t0 = time.time()
+        info = files.write_file(self.workspace, name, content, append=append)
+        step = Step("file_write", {"path": info["relative"], "append": append}, True,
+                    f"{info['bytes']} 字节", time.time() - t0)
+        verb = "追加写入了" if append else ("覆盖写入了" if not info["created"] else "建好了")
+        return Reply(f"文件{verb}：{info['relative']}\n"
+                     f"路径：{info['path']}\n"
+                     f"现在 {info['lines']} 行 / {info['bytes']} 字节。", "file_write",
+                     "tool", steps=[step])
+
+    def _do_read(self, text: str, conf: float) -> Reply:
+        name = _extract_filename(text)
+        if not name:
+            listing = files.list_files(self.workspace)
+            if not listing:
+                return Reply("工作目录是空的。要我先写一个文件吗？", "file_read")
+            names = "、".join(i["relative"] for i in listing[:8])
+            return Reply(f"你想读哪个文件？工作目录里有：{names}", "file_read")
+        t0 = time.time()
+        info = files.read_file(self.workspace, name)
+        step = Step("file_read", {"path": name}, True, f"{info['chars']} 字", time.time() - t0)
+        return Reply(f"「{info['relative']}」共 {info['lines']} 行 / {info['chars']} 字：\n\n"
+                     f"{info['text']}", "file_read", "tool", steps=[step])
+
+    def _do_edit(self, text: str, conf: float) -> Reply:
+        name = _extract_filename(text)
+        m = EDIT_RE.search(text)
+        if not name:
+            return Reply("改哪个文件？把文件名带上，比如：把 笔记.md 里的 明天 改成 今天。", "file_edit")
+        if not m:
+            return Reply("要替换的两段内容我没听清。可以这样说：把 笔记.md 里的「明天」改成「今天」。",
+                         "file_edit")
+        old, new = m.group(1).strip(" 「」『』“”\"'"), m.group(2).strip(" 「」『』“”\"'")
+        if name in old:
+            old = old.replace(name, "").strip(" ，,里中的")
+        t0 = time.time()
+        info = files.edit_file(self.workspace, name, old, new,
+                              replace_all=bool(re.search(r"(全部|所有|都)", text)))
+        step = Step("file_edit", {"path": name, "old": old, "new": new}, True,
+                    f"替换 {info['replaced']} 处", time.time() - t0)
+        return Reply(f"改好了：{info['relative']} 里替换了 {info['replaced']} 处。\n"
+                     f"「{old}」→「{new}」", "file_edit", "tool", steps=[step])
+
+    def _do_list(self, text: str, conf: float) -> Reply:
+        t0 = time.time()
+        items = files.list_files(self.workspace)
+        step = Step("file_list", {"path": "."}, True, f"{len(items)} 项", time.time() - t0)
+        if not items:
+            return Reply(f"工作目录 {self.workspace} 还是空的。", "file_list", "tool", steps=[step])
+        lines = [f"工作目录：{self.workspace}", ""]
+        for it in items[:40]:
+            icon = "DIR " if it["type"] == "dir" else "    "
+            size = "" if it["type"] == "dir" else f"  {files.human_size(it['size'])}"
+            lines.append(f"{icon}{it['relative']}{size}  ({it['modified']})")
+        lines.append("")
+        lines.append("想看哪个文件，跟我说「读一下 xxx」就行。")
+        return Reply("\n".join(lines), "file_list", "tool", steps=[step])
+
+    # ------------------------------------------------------------------
+    # 命令
+    # ------------------------------------------------------------------
+    def _command(self, text: str) -> Reply:
+        cmd, _, arg = text[1:].partition(" ")
+        cmd, arg = cmd.strip().lower(), arg.strip()
+        if cmd in ("help", "?", "h"):
+            return Reply(HELP_TEXT, "help")
+        if cmd in ("clear", "reset"):
+            self.reset()
+            return Reply("对话已清空，我这边也忘干净了。", "clear")
+        if cmd in ("model", "info", "status"):
+            st = self.stats()
+            return Reply(
+                f"ShellLM v{st['version']}\n"
+                f"参数量：{st['params']:,}\n"
+                f"词表：{st['vocab']} 个 token\n"
+                f"知识库：{st['kb_items']} 条对话\n"
+                f"推理：纯 NumPy，本机 CPU，不联网\n"
+                f"工作目录：{st['workspace']}", "model")
+        if cmd in ("ws", "workspace"):
+            if not arg:
+                return Reply(f"当前工作目录：{self.workspace}", "ws")
+            path = self.set_workspace(arg)
+            return Reply(f"工作目录已切到：{path}", "ws")
+        if cmd == "files":
+            return self._do_list("", 0.0)
+        return Reply(f"没有 /{cmd} 这个命令，/help 看看有哪些。", "help")
