@@ -1,0 +1,93 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: test (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install deps
+        run: pip install -r requirements.txt
+      - name: Train a tiny model for tests
+        run: python -m shell.train --steps 40 --intent-epochs 120
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+  build:
+    name: build windows exe
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Restore trained model cache
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: shelllm-${{ hashFiles('data/**', 'shell/model.py', 'shell/train.py', 'shell/intent.py') }}
+
+      - name: Read version
+        run: |
+          $v = (Select-String -Path shell/config.py -Pattern 'VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          "TAG=v$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "version = $v"
+
+      - name: Train ShellLM from scratch
+        run: python -m shell.train --steps 2200 --batch 24
+
+      - name: Sanity check the model
+        run: python run.py --cli -c "你好"
+
+      - name: Build onedir exe
+        run: pyinstaller build/shell.spec --noconfirm
+
+      - name: Zip package
+        run: |
+          $tag = "${{ env.TAG }}"
+          Copy-Item README.md dist/Shell/README.md
+          Compress-Archive -Path dist/Shell -DestinationPath "Shell-$tag-windows-x64.zip" -Force
+          Get-ChildItem dist/Shell | Select-Object Name, Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shell-windows-x64
+          path: Shell-*-windows-x64.zip
+          if-no-files-found: error
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: shell ${{ env.TAG }}
+          files: Shell-*-windows-x64.zip
+          generate_release_notes: true
+          body: |
+            shell agent —— 本地运行的 AI agent，自带自研模型，不依赖任何在线大模型。
+
+            **怎么用**：下载 `Shell-*-windows-x64.zip`，解压后双击 `Shell.exe`。
+            不需要安装 Python，也不需要联网就能聊天；联网只在你让它查资料时发生。
+
+            模型是在 CI 里从零训练出来再打进包里的：参数量约 30 万，纯 NumPy 推理。
