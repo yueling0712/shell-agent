@@ -42,9 +42,10 @@ class Message:
     role: str                 # "user" | "shell"
     text: str
     meta: str = ""            # 灰色小字：工具步骤 / 意图来源
+    ts: float = 0.0           # 说话时间，老会话里可能是 0
 
     def to_dict(self) -> dict:
-        d = {"role": self.role, "text": self.text}
+        d = {"role": self.role, "text": self.text, "ts": self.ts}
         if self.meta:
             d["meta"] = self.meta
         return d
@@ -52,7 +53,11 @@ class Message:
     @classmethod
     def from_dict(cls, raw: dict) -> "Message":
         role = "user" if str(raw.get("role")) == "user" else "shell"
-        return cls(role, str(raw.get("text", "")), str(raw.get("meta", "")))
+        try:
+            ts = float(raw.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        return cls(role, str(raw.get("text", "")), str(raw.get("meta", "")), ts)
 
 
 @dataclass
@@ -86,7 +91,7 @@ class Session:
 
     # -- 内容操作 -------------------------------------------------------
     def add(self, role: str, text: str, meta: str = "") -> Message:
-        msg = Message(role, text, meta)
+        msg = Message(role, text, meta, time.time())
         self.messages.append(msg)
         if len(self.messages) > MAX_MESSAGES:
             self.messages = self.messages[-MAX_MESSAGES:]

@@ -8,7 +8,7 @@ from pathlib import Path
 
 APP_NAME = "Shell"
 APP_CN_NAME = "shell agent"
-VERSION = "0.2.0"
+VERSION = "0.1.0"
 
 
 def app_root() -> Path:
