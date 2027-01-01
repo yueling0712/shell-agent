@@ -10,12 +10,19 @@ while not (PROJECT / "run.py").exists() and PROJECT.parent != PROJECT:
 
 datas = [(str(p), p.name) for p in (PROJECT / "models", PROJECT / "data", PROJECT / "assets") if p.exists()]
 
+# 拖放支持：tkinterdnd2 自带 tkdnd 的原生库，得一起塞进包里
+try:
+    from PyInstaller.utils.hooks import collect_data_files
+    datas += collect_data_files("tkinterdnd2")
+except Exception:
+    pass
+
 a = Analysis(
     [str(PROJECT / "run.py")],
     pathex=[str(PROJECT)],
     binaries=[],
     datas=datas,
-    hiddenimports=["numpy", "numpy.core._multiarray_umath", "tkinter"],
+    hiddenimports=["numpy", "numpy.core._multiarray_umath", "tkinter", "tkinterdnd2"],
     hookspath=[],
     runtime_hooks=[],
     excludes=["matplotlib", "pandas", "scipy", "PIL", "IPython", "pytest", "setuptools"],
