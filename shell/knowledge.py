@@ -28,11 +28,13 @@ class KnowledgeBase:
         self.vocab: dict[str, int] = {}
         self.idf: np.ndarray | None = None
         self.matrix: np.ndarray | None = None
+        self.bigrams: list[set[str]] = []
         if self.items:
             self._build()
 
     def _build(self):
         docs = [_grams(it["q"]) for it in self.items]
+        self.bigrams = [{g for g in _grams(it["q"]) if len(g) == 2} for it in self.items]
         df: dict[str, int] = {}
         for doc in docs:
             for term in set(doc):
@@ -60,13 +62,21 @@ class KnowledgeBase:
         return vec / norm if norm else vec
 
     def search(self, query: str, top_k: int = 3) -> list[tuple[float, dict]]:
+        """混合打分：TF-IDF 余弦 0.7 + 查询二元组被覆盖比例 0.3。"""
         if self.matrix is None or not self.vocab:
             return []
         vec = self._vectorize(query)
         if not vec.any():
             return []
-        scores = self.matrix @ vec
-        order = np.argsort(-scores)[:top_k]
+        cos = self.matrix @ vec
+        q_grams = {g for g in _grams(query) if len(g) == 2}
+        scores = []
+        for i, item in enumerate(self.items):
+            cover = 0.0
+            if q_grams and self.bigrams:
+                cover = len(q_grams & self.bigrams[i]) / len(q_grams)
+            scores.append(0.7 * float(cos[i]) + 0.3 * cover)
+        order = np.argsort(-np.array(scores))[:top_k]
         return [(float(scores[i]), self.items[i]) for i in order if scores[i] > 0]
 
     def best(self, query: str) -> tuple[float, dict] | tuple[float, None]:
