@@ -1,11 +1,12 @@
 """ShellAgent —— 把自研模型、本地知识库和工具串起来的那一层。
 
-一句话：意图由本地小模型判断，闲聊由本地语言模型生成，
+一句话：意图由本地小模型判断，闲聊由本地知识库/规则/语言模型接，
 查资料 / 读写文件由内置工具完成，全程不联网也不用任何第三方大模型。
 """
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from pathlib import Path
 from .config import (GENERATE_MAX_TOKENS, INTENT_FILE, KNOWLEDGE_FILE,
                      MAX_CONTEXT_TURNS, MODEL_FILE, VERSION, VOCAB_FILE,
                      default_workspace, resource_path)
+from . import chat_rules
 from .intent import INTENT_CN, IntentModel
 from .knowledge import KnowledgeBase, load_dialogues
 from .model import ShellLM
@@ -33,6 +35,52 @@ _STRIP_VERB = ["查一下", "查一查", "查查", "查询", "搜索一下", "�
                "百度一下", "百度", "谷歌一下", "联网查", "联网搜索", "网上搜", "找一下", "找找", "找",
                "看一下", "看看", "了解一下", "告诉我", "查", "搜下"]
 _STRIP_TAIL = ["可以吗", "好吗", "吧", "呢", "啊", "呀", "吗", "一下", "。"]
+
+_POS_RE = re.compile(r"不错|开心|高兴|心情好|挺好|顺利|放松|舒服|考好了|赢了")
+_NEG_RE = re.compile(r"不好|难过|烦|累|焦虑|难受|孤独|失望|压力|emo|丧|哭|失败")
+
+
+def _polarity_ok(query: str, candidate: str) -> bool:
+    """「心情不错」不能被「心情不好」的标准答案接走。"""
+    qp, qn = bool(_POS_RE.search(query)), bool(_NEG_RE.search(query))
+    cp, cn = bool(_POS_RE.search(candidate)), bool(_NEG_RE.search(candidate))
+    return not ((qp and cn) or (qn and cp))
+
+
+_CORPUS_BIGRAMS: set[str] = set()
+
+
+def _corpus_bigrams() -> set[str]:
+    """训练语料里出现过的相邻两字集合，用来判断模型输出是不是硬凑的。"""
+    if _CORPUS_BIGRAMS:
+        return _CORPUS_BIGRAMS
+    texts: list[str] = []
+    try:
+        path = resource_path("data", KNOWLEDGE_FILE)
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                texts.append(item.get("q", ""))
+                texts.append(item.get("a", ""))
+    except OSError:
+        pass
+    try:
+        gen = resource_path("data", "general.txt")
+        if gen.exists():
+            texts.append(gen.read_text(encoding="utf-8"))
+    except OSError:
+        pass
+    for t in texts:
+        for i in range(len(t) - 1):
+            _CORPUS_BIGRAMS.add(t[i:i + 2])
+    return _CORPUS_BIGRAMS
+
 
 IDENTITY_TEXT = (
     "我是 shell，运行在你这台电脑上的本地智能体。\n"
@@ -231,6 +279,23 @@ class ShellAgent:
             return self._rule_intent(text), 0.5
         intent, conf = self.intent.predict(text)
         rule = self._rule_intent(text)
+        # 文件类意图必须有“文件名”或“文件/目录”这类证据，否则小模型容易误判
+        if intent.startswith("file_") and not (
+                _extract_filename(text) or re.search(r"文件|目录|文件夹|\.(?:txt|md|py|json|html|csv|log)", text, re.I)):
+            intent, conf = "chat", 0.45
+        # 联网/帮助/身份类同理：没有对应的说法就当成闲聊，别乱跑工具
+        if intent == "web_search" and not re.search(
+                r"搜|查|联网|百度|谷歌|资料|最新|新闻|天气|价格|多少钱|怎么|如何|是什么|哪个|在哪|介绍", text):
+            intent, conf = "chat", 0.45
+        if intent == "web_fetch" and not re.search(
+                r"https?://|www\.|网址|网页|链接|这个页面|抓一下", text, re.I):
+            intent, conf = "chat", 0.45
+        if intent == "help" and not re.search(
+                r"怎么用|如何使用|能做什么|能干什么|你会什么|功能|帮助|说明|指令|命令|支持什么", text):
+            intent, conf = "chat", 0.45
+        if intent == "identity" and not re.search(
+                r"你是谁|你叫什么|你的模型|什么模型|你自己|介绍一下你|你是什么|谁做的|你多大|几个参数|你从哪", text):
+            intent, conf = "chat", 0.45
         # 规则命中的强信号优先（模型小，遇到生僻说法会退化到闲聊）
         if rule and conf < 0.55:
             return rule, max(conf, 0.6)
@@ -279,18 +344,38 @@ class ShellAgent:
     # 闲聊
     # ------------------------------------------------------------------
     def _do_chat(self, text: str, conf: float) -> Reply:
-        kb_score, item = self.kb.best(text) if self.kb else (0.0, None)
+        kb_score, item = 0.0, None
+        if self.kb:
+            for score, cand in self.kb.search(text, top_k=4):
+                if _polarity_ok(text, cand["q"]):
+                    kb_score, item = score, cand
+                    break
 
-        generated = self._generate(text)
-        if generated:
-            if kb_score < 0.75:
-                return Reply(generated, "chat", "lm", confidence=conf)
-        if item is not None and kb_score >= 0.32:
+        # 1) 知识库里几乎一模一样的问法，直接用存好的回答
+        if item is not None and kb_score >= 0.72:
             return Reply(item["a"], "chat", "kb", confidence=conf)
+
+        # 2) 模型接不住的说法，先用关键词规则给一句贴题的话
+        ruled = chat_rules.reply(text)
+        if ruled:
+            return Reply(ruled, "chat", "rule", confidence=conf)
+
+        # 3) 自研模型生成（问法和语料足够像时才让它接，只取第一句并过质量闸门）
+        generated = self._generate(text) if kb_score >= 0.45 else ""
         if generated:
             return Reply(generated, "chat", "lm", confidence=conf)
-        return Reply("这句话我还没学会怎么接，你可以说得具体一点，"
-                     "或者让我联网查点东西。", "chat", "rule", confidence=conf)
+
+        # 4) 相似度还行的知识库条目，加一句缓冲
+        if item is not None and kb_score >= 0.52:
+            return Reply(item["a"], "chat", "kb", confidence=conf)
+
+        # 5) 什么都没接住，老实说，并给出可执行的下一步
+        generic = [
+            "这句话我还没学会怎么接。你可以说得更具体一点，或者让我联网查点东西（「帮我查一下…」）。",
+            "我词库小，接不住这句。换个说法，或者直接告诉我要做什么。",
+            "没听懂。你可以问我「你能干什么」，看看我擅长的范围。",
+        ]
+        return Reply(generic[len(text) % len(generic)], "chat", "rule", confidence=conf)
 
     def _generate(self, text: str) -> str:
         if not (self.lm and self.tok):
@@ -303,17 +388,48 @@ class ShellAgent:
         ids = self.tok.encode(prompt)[-ctx:]
         if not ids:
             return ""
-        out = self.lm.generate(ids, max_new_tokens=GENERATE_MAX_TOKENS, temperature=0.8,
-                               top_k=18, stop_tokens=self.tok.stop_ids, seed=None,
+        out = self.lm.generate(ids, max_new_tokens=GENERATE_MAX_TOKENS, temperature=0.65,
+                               top_k=12, stop_tokens=self.tok.stop_ids, seed=None,
                                repetition_penalty=1.2)
         said = self.tok.decode(out).strip()
-        said = re.split(r"\n|用户：|Shell：", said)[0].strip()
-        said = said.strip("：: 　")
-        if len(said) < 2 or said in text or text in said and len(said) <= len(text) + 1:
+        said = re.split(r"\n|用户|Shell|：|:", said)[0].strip()
+        # 只保留第一句：小模型后面的句子容易跑偏
+        m = re.match(r"[^。！？!?]{0,60}[。！？!?]", said)
+        if m:
+            said = m.group(0)
+        if not self._plausible(said, text):
             return ""
-        if said and said[-1] not in "。！？!?…~）)":
+        if said[-1] not in "。！？!?…~）)":
             said += "。"
         return said
+
+    @staticmethod
+    def _plausible(said: str, prompt: str) -> bool:
+        """小模型容易冒出残句和重复字，这里做几道最基本的体检。"""
+        if len(said) < 6 or len(said) > 40:
+            return False
+        if "<unk>" in said or "unk" in said:
+            return False
+        # 语料里常见的工具型片段，闲聊时不合适
+        if re.search(r"工作目录|文件名|替换|参数|编译|报错行|shell 的|命令", said):
+            return False
+        if said in prompt or (prompt in said and len(said) <= len(prompt) + 1):
+            return False
+        for i in range(len(said) - 2):
+            if said[i] == said[i + 1] == said[i + 2]:
+                return False
+        # 至少有个逗号，说明是一句完整的话，而不是半截残句
+        if "，" not in said and "、" not in said:
+            return False
+        # 语料里没出现过的相邻两字，说明是硬凑出来的，不要拿给用户看
+        grams = [said[i:i + 2] for i in range(len(said) - 1)]
+        grams = [g for g in grams if not re.match(r"^[，。！？、,.!?「」]", g[0])]
+        corpus = _corpus_bigrams()
+        if grams and corpus:
+            hit = sum(1 for g in grams if g in corpus) / len(grams)
+            if hit < 0.8:
+                return False
+        return True
 
     # ------------------------------------------------------------------
     # 身份 / 帮助
