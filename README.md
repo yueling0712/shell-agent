@@ -47,7 +47,7 @@ python -m shell.train --steps 2200 --batch 24
 左侧是会话列表，每个会话单独保存上下文，互不串台：
 
 - `＋ 新会话` 或 `Ctrl+N`：开一个新会话（标题取你说的第一句话，最多 16 字）。
-- 点列表里的任一会话：切过去，聊天记录和给模型的上下文都会跟着换。
+- 点列表里的任一会话：切过去，聊天记录和给模型的上下文都会跟着换；当前会话左侧有蓝色竖条并加粗。
 - `改名` / `删除`：列表左下角，删除会把那个 JSON 文件从磁盘上删掉。
 - 会话存在 `~/ShellAgent/sessions/*.json`（一个会话一个文件，纯文本 JSON，可以自己打开看）。
   关掉 `Shell.exe` 再打开，会话原样还在。
@@ -80,7 +80,7 @@ pyinstaller build/shell.spec --noconfirm
 产物在 `dist/Shell/`，双击 `Shell.exe` 即可运行（onedir 形式，模型和语料都在 `_internal` 里）。
 
 不想自己装环境，就直接下 Release 里的压缩包：GitHub Actions 会在 Windows runner 上训练模型、
-打包 `Shell.exe` 并发布到 Release（每推一次 `main`、或推 `v*` tag 都会重建）。
+打包 `Shell.exe` 并发布到 Release（每推一次 `main` 都会重建同一版 v0.1.0）。
 
 ## 命令
 
@@ -137,11 +137,13 @@ shell-agent/
 
 ## 版本
 
-| 版本 | 变化 |
+版本号停在 **0.1.0**，后面的改动都算小修小改，只更新这一个包：
+
+| 版本 | 内容 |
 | --- | --- |
-| v0.2.0 | 多会话：会话列表、切换、改名、删除，会话落盘到 `~/ShellAgent/sessions/` |
-| v0.1.1 | 修界面 bug：聊天区抢空间，把输入框挤到窗口外 |
-| v0.1.0 | 首个版本：自研模型 + 联网查资料 + 文件读写改 + 闲聊 |
+| v0.1.0 | 自研模型（闲聊）+ 联网查资料 + 网页正文抽取 + 文件读写改 + 多会话（会话列表、切换、改名、删除，落盘到 `~/ShellAgent/sessions/`）；界面小修：会话条目两行带时间、消息带时间、输入框提示文字 |
+
+下载统一走 [releases/latest](https://github.com/yueling0712/shell-agent/releases/latest)，历史包不再保留。
 
 ## 协议
 
