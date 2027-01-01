@@ -3,7 +3,6 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -21,14 +20,17 @@ jobs:
       - name: Install deps
         run: pip install -r requirements.txt
       - name: Train a tiny model for tests
-        run: python -m shell.train --steps 40 --intent-epochs 120
+        run: python -m shell.train --steps 30 --intent-epochs 600
       - name: Run tests
-        run: python -m unittest discover -s tests -v
+        run: python -X utf8 -m unittest discover -s tests -v
 
   build:
     name: build windows exe
     needs: test
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
 
@@ -49,25 +51,26 @@ jobs:
           key: shelllm-${{ hashFiles('data/**', 'shell/model.py', 'shell/train.py', 'shell/intent.py') }}
 
       - name: Read version
+        shell: bash
         run: |
-          $v = (Select-String -Path shell/config.py -Pattern 'VERSION = "([^"]+)"').Matches[0].Groups[1].Value
-          "TAG=v$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "version = $v"
+          VERSION=$(python -c "import shell.config as c; print(c.VERSION)")
+          echo "TAG=v$VERSION" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version = $VERSION"
 
       - name: Train ShellLM from scratch
         run: python -m shell.train --steps 2200 --batch 24
 
       - name: Sanity check the model
-        run: python run.py --cli -c "你好"
+        run: python -X utf8 run.py --cli -c "你好"
 
       - name: Build onedir exe
         run: pyinstaller build/shell.spec --noconfirm
 
       - name: Zip package
         run: |
-          $tag = "${{ env.TAG }}"
           Copy-Item README.md dist/Shell/README.md
-          Compress-Archive -Path dist/Shell -DestinationPath "Shell-$tag-windows-x64.zip" -Force
+          Compress-Archive -Path dist/Shell -DestinationPath "Shell-${{ env.TAG }}-windows-x64.zip" -Force
           Get-ChildItem dist/Shell | Select-Object Name, Length
 
       - name: Upload build artifact
@@ -78,6 +81,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish release
+        if: env.TAG != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
@@ -87,7 +91,7 @@ jobs:
           body: |
             shell agent —— 本地运行的 AI agent，自带自研模型，不依赖任何在线大模型。
 
-            **怎么用**：下载 `Shell-*-windows-x64.zip`，解压后双击 `Shell.exe`。
+            **怎么用**：下载 `Shell-${{ env.TAG }}-windows-x64.zip`，解压后双击 `Shell.exe`。
             不需要安装 Python，也不需要联网就能聊天；联网只在你让它查资料时发生。
 
             模型是在 CI 里从零训练出来再打进包里的：参数量约 30 万，纯 NumPy 推理。
