@@ -2,6 +2,8 @@
 
 一个**完全本地运行**的 AI agent：模型是自己从零训练的小型语言模型，不调用 OpenAI、Claude、豆包或任何在线大模型；闲聊用本地模型生成，查资料和改文件用内置工具完成。
 
+官网（功能介绍 + 截图）：<https://yueling0712.github.io/shell-agent/>　下载：<https://github.com/yueling0712/shell-agent/releases/latest>
+
 ```
 shell.exe（tkinter 界面 / CLI）
   ├── ShellIntent   自研意图分类器（9 类）
@@ -16,6 +18,7 @@ shell.exe（tkinter 界面 / CLI）
 | --- | --- | --- |
 | 闲聊 | 知识库检索 → 关键词规则 → ShellLM 生成，全程不上网 | 「今天有点累」「讲个笑话」 |
 | 联网查资料 | 必应搜索 + 结果摘要，失败自动换引擎 | 「帮我查一下 Python 的 asyncio 怎么用」 |
+| 接不住就上网查 | 知识性问题本地答不出时，自动搜 5 条、打开前 3 篇正文，摘几句结论并标来源，**不再只甩链接列表** | 「asyncio 是什么」 |
 | 读网页 | 贴链接即可抽取正文 | 「看看 https://example.com 写了什么」 |
 | 新建文件 | 在工作目录里建文件并写入内容 | 「新建 笔记.md，内容是「明天写代码」」 |
 | 读文件 | 打印文件内容 | 「读一下 笔记.md」 |
@@ -67,6 +70,7 @@ python -m shell.train --steps 2200 --batch 24
 - 不想拖也可以打字，直接贴绝对路径（`C:\notes\a.md`），规则完全一样。
 
 拖放依赖 `tkinterdnd2`（Windows 才会装，见 `requirements.txt`）；没装也能正常用，只是拖不进来。
+真遇到拖放引起的问题，可以用 `Shell.exe --no-dnd` 或环境变量 `SHELL_NO_DND=1` 直接关掉拖放。
 
 ## 直接运行
 
@@ -128,6 +132,7 @@ GitHub Actions 会在 Windows runner 上训练模型、打包 `Shell.exe`，再�
 | `/model` | 模型信息（参数量、词表、知识库） |
 | `/files` | 列出工作目录 |
 | `/ws 路径` | 切换工作目录 |
+| `/web on|off` | 开关「接不住就自动上网查」（默认开） |
 | `/clear` | 清空当前会话的记录 |
 
 ## 快捷键
@@ -170,6 +175,9 @@ GitHub Actions 会在 Windows runner 上训练模型、打包 `Shell.exe`，再�
 - 你说的话是右对齐的圆角气泡（`bubble_canvas`），宽度跟着文字走、最多占一行 74%，长文本自动换行，
   窗口拉大拉小会重新排版。
 - 会话操作放在右键菜单里（`ContextMenu`），点外面或按 Esc 关掉。
+- 稳定性：拖放进来的文件不在回调里就地处理（延后 10ms，避免卡死拖放循环）；同一时刻只允许一个自绘弹窗
+  `grab_set`，第二个会立刻让位；回调异常不再静默，写日志并弹窗说明；主线程停滞 12 秒会把所有线程栈
+  落到 `~/ShellAgent/hang_YYYYmmdd_HHMMSS.txt`。
 
 ## 图标
 
@@ -191,7 +199,18 @@ shell-agent/
 │   ├── knowledge.py        知识库混合检索（TF-IDF + 二元组覆盖）
 │   ├── chat_rules.py       闲聊关键词兜底（20 类话题）
 │   ├── train.py            训练脚本
-│   ├── agent.py            agent 编排（意图 → 工具 / 闲聊）
+│   ├── agent.py            agent 入口（__init__ + chat，其余能力靠 mixin 拼）
+│   ├── state.py            加载模型、会话状态、工作目录
+│   ├── routing.py          意图判断（带证据校验）+ 分发到工具
+│   ├── chatops.py          闲聊四层兜底 + 生成质量闸门
+│   ├── webops.py           搜索 / 打开正文 / 上网查并摘结论
+│   ├── fileops.py          工作目录内的建 / 读 / 改 / 列
+│   ├── fileaccess.py       目录外文件的「读」授权、拖进来的入口
+│   ├── helpops.py          身份、帮助、/ 命令
+│   ├── summarize.py        纯统计摘要（切句 / 打分 / 去重 / 域名收敛）
+│   ├── nlu.py              正则与「一句话拆成参数」
+│   ├── prompts.py          自我介绍、帮助文案、新建文件骨架
+│   ├── types.py            Step / Reply
 │   ├── sessions.py         会话存取（一个会话一个 JSON 文件）
 │   ├── dropfiles.py        拖放路径解析、判断文件在不在工作目录里
 │   ├── tools/web.py        搜索 + 网页正文抽取
@@ -214,6 +233,7 @@ shell-agent/
 
 | 版本 | 内容 |
 | --- | --- |
+| v0.1.0（小修） | 稳定性：拖放回调改延后处理、弹窗不再叠 grab、异常写 `~/ShellAgent/error.log`、主线程停滞 12s 自动 dump 线程栈（`hang_*.txt`）；能力：知识库接不住的知识性问题自动上网查并给结论（`/web on\|off`）、「读第1条」读回原文；入口：底部新增「选文件」按钮，`--no-dnd` / `SHELL_NO_DND=1` 可关拖放；文档：README + 官网（GitHub Pages，`docs/`） |
 | v0.1.0 | 自研模型（闲聊）+ 联网查资料 + 网页正文抽取 + 文件读写改 + 多会话（会话列表、切换、右键改名/删除，落盘到 `~/ShellAgent/sessions/`）；界面小修：自绘圆角按钮与深色弹窗、消息气泡、会话条目两行带时间、输入框提示文字；打包小修：贝壳图标、Inno Setup 安装包（免安装 zip 仍保留）；功能小修：文件拖进窗口直接读、工作目录外的单文件可点一次「允许读取」（只放读、只对本次对话），另有 `Ctrl+O` 选文件作等价入口 |
 
 下载统一走 [releases/latest](https://github.com/yueling0712/shell-agent/releases/latest)，历史包不再保留。
