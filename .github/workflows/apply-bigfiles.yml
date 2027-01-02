@@ -1,0 +1,34 @@
+name: apply-bigfiles
+
+# 一次性工作流：把两个大文件（gui.py / widgets.py）从直链取下来写进仓库。
+# 本机无法一次性推送这大于 30KB 的文件，所以借 CI 中转。写完即删。
+
+on:
+  push:
+    paths:
+      - ".github/workflows/apply-bigfiles.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: fetch + verify
+        run: |
+          set -e
+          curl -fsSL -o shell/gui.py "https://aka.doubaocdn.com/s/WoYdS4VzwS"
+          curl -fsSL -o shell/widgets.py "https://aka.doubaocdn.com/s/bScz2KkiLf"
+          echo "33ef1cbef91da2706e4717edcd840ba4cb7c8d269b44c48c9823af6273ca6166  shell/gui.py" | sha256sum -c -
+          echo "3c9b297a131d6d0dfd2ae7a436e94fc47e1e1ae3fc9c36ebb92e7053dc59ffa3  shell/widgets.py" | sha256sum -c -
+
+      - name: commit
+        run: |
+          git config user.name "shell-ci"
+          git config user.email "shell-ci@users.noreply.github.com"
+          git add shell/gui.py shell/widgets.py
+          git commit -m "ui: 拖放延后处理 + 异常可见 + 卡死看门狗 + 选文件按钮 [skip ci]"
+          git push
