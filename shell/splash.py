@@ -27,7 +27,7 @@ BLUE = (0x4c, 0x8d, 0xff)
 CYAN = (0x6f, 0xd3, 0xff)
 PURPLE = (0xb2, 0x66, 0xf0)
 
-W, H = 400, 214
+W, H = 460, 262
 DURATION = 1500          # 整段动画（毫秒）
 FRAME = 33               # ≈30fps
 FADE = 220               # 首尾淡入淡出时长
@@ -35,7 +35,7 @@ RIBS = 11                # 贝壳的肋
 SPREAD = 188.0           # 完全张开时的张角（度）
 
 TITLE = "shell"
-TRACKING = 2             # 字距
+TRACKING = 3             # 字距
 SUB = "本地模型 · 一个自己训练的 agent"
 
 
@@ -97,27 +97,27 @@ class Splash:
                                           i / float(ch)))
         cv.create_line(1, 1, cw - 1, 1, fill="#323b50")
 
-        self._cx, self._cy, self._r = cw / 2.0, 90.0, 44.0
+        self._cx, self._cy, self._r = cw / 2.0, 102.0, 38.0
         self._glow: list[int] = []
         self._logo_items: list[int] = []
 
         # 标题逐字母排布：一次量好宽度，之后只改颜色和 y，不会左右跳
-        self._font = tkfont.Font(family=family, size=21, weight="bold")
+        self._font = tkfont.Font(family=family, size=25, weight="bold")
         total = sum(self._font.measure(c) for c in TITLE) + TRACKING * (len(TITLE) - 1)
         left = self._cx - total / 2.0
         self._letters: list[int] = []
-        self._letter_y = 146.0
+        self._letter_y = 170.0
         for ch_ in TITLE:
             wid = self._font.measure(ch_)
             self._letters.append(cv.create_text(left + wid / 2.0, self._letter_y,
                                                 text=ch_, font=self._font, fill=CARD))
             left += wid + TRACKING
 
-        self._sub = cv.create_text(self._cx, 168, text=SUB, fill=CARD,
-                                   font=(family, 8))
+        self._sub = cv.create_text(self._cx, 194, text=SUB, fill=CARD,
+                                   font=(family, 9))
         # 进度条：24 段拼出渐变，走到哪亮到哪
-        self._bar_y = 185
-        self._bar_x0, self._bar_x1 = self._cx - 88, self._cx + 88
+        self._bar_y = 216
+        self._bar_x0, self._bar_x1 = self._cx - 116, self._cx + 116
         self._slots = 24
         self._bar_items: list[int] = []
         cv.create_line(self._bar_x0 - 2, self._bar_y, self._bar_x1 + 2, self._bar_y,
@@ -127,10 +127,10 @@ class Splash:
             x0 = self._bar_x0 + i * step
             self._bar_items.append(cv.create_line(x0, self._bar_y, x0 + step + 0.6,
                                                   self._bar_y, fill=TRACK, width=3))
-        cv.create_text(self._bar_x1 + 8, 199, text="v" + VERSION, anchor="e",
-                       fill=DIM, font=(family, 7))
-        cv.create_text(self._bar_x0 - 8, 199, text="正在准备本地模型", anchor="w",
-                       fill=DIM, font=(family, 7))
+        cv.create_text(self._bar_x1 + 6, 232, text="v" + VERSION, anchor="e",
+                       fill=DIM, font=(family, 8))
+        cv.create_text(self._bar_x0 - 6, 232, text="正在准备本地模型", anchor="w",
+                       fill=DIM, font=(family, 8))
 
         top.after(FRAME, self._tick)
 
