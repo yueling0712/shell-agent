@@ -1,6 +1,10 @@
 name: pages
 
 # 把 docs/ 部署到 GitHub Pages：https://yueling0712.github.io/shell-agent/
+#
+# 前提：仓库 Settings → Pages → Build and deployment → Source 选「GitHub Actions」。
+# 如果选的是「Deploy from a branch」（main / docs），本工作流会自动跳过。
+
 on:
   push:
     branches: [main]
@@ -25,16 +29,37 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - name: read pages settings
+        id: cfg
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          body=$(curl -s -f -H "Authorization: Bearer $TOKEN" \
+                 -H "Accept: application/vnd.github+json" \
+                 "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages")
+          mode=$(printf '%s' "$body" | python3 -c "import sys,json;print(json.load(sys.stdin).get('build_type',''))" 2>/dev/null)
+          [ -z "$mode" ] && mode=none
+          echo "mode=$mode"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
-      - name: setup pages
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
+      - name: skip notice
+        if: steps.cfg.outputs.mode != 'workflow'
+        run: |
+          echo "Pages 当前模式：${{ steps.cfg.outputs.mode }}"
+          echo "跳过部署。要自动部署，请到 Settings → Pages 把 Source 改成 GitHub Actions。"
+
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.mode == 'workflow'
+
+      - uses: actions/configure-pages@v5
+        if: steps.cfg.outputs.mode == 'workflow'
 
       - uses: actions/upload-pages-artifact@v3
+        if: steps.cfg.outputs.mode == 'workflow'
         with:
           path: docs
 
       - id: deployment
+        if: steps.cfg.outputs.mode == 'workflow'
         uses: actions/deploy-pages@v4
