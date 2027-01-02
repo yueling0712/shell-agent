@@ -1,0 +1,34 @@
+name: apply-splash3
+
+on:
+  push:
+    paths:
+      - ".github/workflows/apply-splash3.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: download and verify
+        run: |
+          set -e
+          get() { curl -fSL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o "$2" "$1"; }
+          get https://aka.doubaocdn.com/s/fciJJwOYQB shell/splash.py
+          wc -c shell/splash.py
+          sha256sum shell/splash.py
+          echo "3c238ab35b07971b408f8838fa4d22da430a62734f36de5f4e3c82cbb50beec5  shell/splash.py" | sha256sum -c
+
+      - name: commit
+        run: |
+          set -e
+          git config user.name "shell-ci"
+          git config user.email "shell-ci@users.noreply.github.com"
+          git add shell/splash.py
+          git commit -m "style(splash): 卡片缩到 400x214，标题/进度条上提贴近图标 [skip ci]"
+          git push
