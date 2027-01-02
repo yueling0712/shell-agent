@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import traceback
 from pathlib import Path
 from tkinter import filedialog, font as tkfont
 
@@ -115,6 +116,10 @@ class ShellGUI:
         self.drop_ok = self._enable_drop()
         self._render_messages()
         self.root.after(80, self._poll)
+        self.root.report_callback_exception = self._report_error
+        self._beat = time.time()
+        self._hang_dumped = False
+        self._start_watchdog()
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.bind("<Control-n>", lambda e: self._new_session())
         self.root.bind("<Control-o>", lambda e: self._pick_file())
@@ -124,7 +129,13 @@ class ShellGUI:
     # ------------------------------------------------------------------
     @staticmethod
     def _make_root():
-        """装了 tkinterdnd2 就用它的根窗口（能接住拖进来的文件），否则退回普通 Tk。"""
+        """装了 tkinterdnd2 就用它的根窗口（能接住拖进来的文件），否则退回普通 Tk。
+
+        拖放要是不想要/出问题，加 --no-dnd 或用 SHELL_NO_DND=1 启动，
+        界面完全正常，只是拖不进来（选文件按钮和 Ctrl+O 还能用）。
+        """
+        if os.environ.get("SHELL_NO_DND"):
+            return tk.Tk()
         try:
             from tkinterdnd2 import TkinterDnD
             return TkinterDnD.Tk()
@@ -141,12 +152,26 @@ class ShellGUI:
             return False
 
     def _on_drop(self, event):
-        """把文件拖进窗口：文本文件直接读，目录就切工作目录。"""
+        """把文件拖进窗口。
+
+        注意：处理放到 after 里做。拖放回调是 Windows 拖放循环里的一层，
+        在这里弹模态窗或者做重活，会把整个界面锁死（只能去任务管理器杀进程）。
+        """
         if self.busy:
             return "break"
         paths = parse_drop(getattr(event, "data", ""))
         if not paths:
             return "break"
+        self.root.after(10, lambda: self._handle_dropped(paths))
+        return "break"
+
+    def _handle_dropped(self, paths):
+        try:
+            self._handle_dropped_inner(paths)
+        except Exception as exc:      # 界面不能因为一次拖偏了就崩
+            self._notice(f"处理拖进来的文件时出错：{exc.__class__.__name__}: {exc}", warn=True)
+
+    def _handle_dropped_inner(self, paths):
         for path in paths:
             info = classify(path, self.agent.workspace)
             if info["kind"] == "missing":
@@ -312,7 +337,8 @@ class ShellGUI:
         self.hint = tk.Label(bar, text=HINT, bg=PANEL, fg=DIM, font=(self.family, 8))
         self.hint.pack(side="left")
 
-        for text, cmd in (("清空", self._clear), ("模型信息", self._model_info),
+        for text, cmd in (("选文件", self._pick_file), ("清空", self._clear),
+                          ("模型信息", self._model_info),
                           ("切换目录", self._change_dir), ("打开目录", self._open_dir)):
             b = PillButton(bar, text, cmd, family=self.family, size=9, kind="ghost",
                            height=26, radius=13, background=PANEL)
@@ -674,6 +700,7 @@ class ShellGUI:
         threading.Thread(target=work, daemon=True).start()
 
     def _poll(self):
+        self._beat = time.time()
         try:
             while True:
                 kind, payload = self.queue.get_nowait()
@@ -778,6 +805,54 @@ class ShellGUI:
         except Exception as exc:
             show_message(self.root, "打开目录失败", str(exc), family=self.family)
 
+    def _state_dir(self) -> Path:
+        base = os.environ.get("SHELL_HOME")
+        return Path(base).expanduser() if base else Path.home() / "ShellAgent"
+
+    def _report_error(self, exc, val, tb):
+        """界面上任何回调抛异常都在这里落地：写日志 + 弹窗说明，不再静默消失。"""
+        text = "".join(traceback.format_exception(exc, val, tb))
+        try:
+            self._state_dir().mkdir(parents=True, exist_ok=True)
+            with open(self._state_dir() / "error.log", "a", encoding="utf-8") as f:
+                f.write(time.strftime("[%Y-%m-%d %H:%M:%S]\n") + text + "\n")
+        except OSError:
+            pass
+        try:
+            show_message(self.root, "这里出错了",
+                         f"{val.__class__.__name__}: {val}\n\n"
+                         f"细节写进了 {self._state_dir() / 'error.log'}",
+                         family=self.family)
+        except Exception:
+            pass
+
+    def _start_watchdog(self):
+        """主线程卡住超过 12 秒，就把所有线程的调用栈写到 ~/ShellAgent/hang_*.txt。
+
+        卡死的时候人是点不动的，所以只能由后台线程动手留证据。
+        """
+        def loop():
+            while True:
+                time.sleep(2.0)
+                if time.time() - self._beat < 12:
+                    self._hang_dumped = False
+                    continue
+                if self._hang_dumped:
+                    continue
+                self._hang_dumped = True
+                try:
+                    self._state_dir().mkdir(parents=True, exist_ok=True)
+                    path = self._state_dir() / time.strftime("hang_%Y%m%d_%H%M%S.txt")
+                    chunks = []
+                    for tid, frame in sys._current_frames().items():
+                        chunks.append(f"--- thread {tid} ---\n"
+                                      + "".join(traceback.format_stack(frame)))
+                    path.write_text("\n".join(chunks), encoding="utf-8")
+                except Exception:
+                    pass
+
+        threading.Thread(target=loop, daemon=True).start()
+
     def _close(self):
         self._persist()
         self.root.destroy()
@@ -789,6 +864,9 @@ class ShellGUI:
 def main(argv: list[str] | None = None):
     workspace = None
     args = argv if argv is not None else sys.argv[1:]
+    if "--no-dnd" in args:
+        os.environ["SHELL_NO_DND"] = "1"
+        args = [a for a in args if a != "--no-dnd"]
     if args and not args[0].startswith("-"):
         workspace = args[0]
     ShellGUI(workspace).run()

@@ -199,6 +199,18 @@ class ShellDialog(tk.Toplevel):
         self._parent = parent
         self._family = family
 
+        # 已经有一个模态窗在等答案的时候，再来一个就会抓两次 grab，
+        # 结果是整个窗口点不动、只能去任务管理器杀进程——所以直接让位。
+        top = parent.winfo_toplevel()
+        if getattr(top, "_shell_dialog_active", False):
+            self.result = None if mode == "text" else False
+            self.withdraw()
+            self.destroy()
+            return
+        top._shell_dialog_active = True
+        self._owner = top
+        self.bind("<Destroy>", self._on_destroy)
+
         self.overrideredirect(True)
         self.configure(bg=LINE)
         self.transient(parent.winfo_toplevel())
@@ -267,7 +279,10 @@ class ShellDialog(tk.Toplevel):
         self.geometry(f"{w}x{h}+{x}+{y}")
 
         self._drag = None
-        self.grab_set()
+        try:
+            self.grab_set()
+        except tk.TclError:
+            pass
         if self._entry is None:
             self.focus_set()
         self.wait_window(self)
@@ -283,15 +298,29 @@ class ShellDialog(tk.Toplevel):
         self.geometry(f"+{event.x_root - dx}+{event.y_root - dy}")
 
     # -- 结果 ----------------------------------------------------------
+    def _release(self):
+        try:
+            if getattr(self, "_owner", None) is not None:
+                self._owner._shell_dialog_active = False
+        except Exception:
+            pass
+
+    def _on_destroy(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        self._release()
+
     def _ok(self):
         if self._entry is not None:
             self.result = self._entry.get().strip() or None
         else:
             self.result = True
+        self._release()
         self.destroy()
 
     def _cancel(self):
         self.result = None if self._entry is not None else False
+        self._release()
         self.destroy()
 
 
