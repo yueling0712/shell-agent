@@ -492,11 +492,21 @@ class ShellGUI:
         """右键会话：改名 / 删除。"""
         if self.busy:
             return
+        self._close_menu()
         self._menu = popup_menu(self.root, event, [
             ("改名", lambda: self._rename_session(session)),
             (None, None),
             ("删除", lambda: self._delete_session(session), "danger"),
         ], family=self.family)
+
+    def _close_menu(self):
+        menu = getattr(self, "_menu", None)
+        if menu is not None:
+            try:
+                menu.close()
+            except Exception:
+                pass
+            self._menu = None
 
     def _switch_to(self, session: Session):
         self._persist()
@@ -533,6 +543,8 @@ class ShellGUI:
                           f"删掉「{session.title}」？\n它的记录会从磁盘上删除，找不回来。",
                           ok_text="删除", cancel_text="留着", danger=True,
                           family=self.family):
+            return
+        if all(s.id != session.id for s in self.sessions):
             return
         current = session.id == self.session.id
         try:

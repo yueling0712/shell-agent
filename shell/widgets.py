@@ -279,12 +279,19 @@ class ShellDialog(tk.Toplevel):
         self.geometry(f"{w}x{h}+{x}+{y}")
 
         self._drag = None
+        # 这里刻意不调 grab_set：Windows 上给 overrideredirect 的无边框 Toplevel 设 grab，
+        # 只要窗口没能真正成为“可见 + 有焦点”的窗口，输入就会被一个看不见的窗抢走，
+        # 表现就是整个程序点不动、只能去任务管理器杀进程。
+        # 取代做法：顶到最前 + 抢焦点 + wait_window 等结果，代码流和之前一模一样。
         try:
-            self.grab_set()
+            self.lift()
+            self.attributes("-topmost", True)
         except tk.TclError:
             pass
         if self._entry is None:
-            self.focus_set()
+            self.focus_force()
+        else:
+            self._entry.focus_force()
         self.wait_window(self)
 
     # -- 拖动 ----------------------------------------------------------
@@ -333,6 +340,8 @@ class ContextMenu(tk.Toplevel):
         self.overrideredirect(True)
         self.configure(bg=LINE)
         self._family = family
+        self._parent = parent
+        self._outside_id = None
         body = tk.Frame(self, bg=PANEL)
         body.pack(fill="both", expand=True, padx=1, pady=1)
         for entry in items:
@@ -358,7 +367,8 @@ class ContextMenu(tk.Toplevel):
         self._menu_h = self.winfo_reqheight() + 2
         self.bind("<Escape>", lambda e: self.close())
         self.bind("<Button-1>", self._outside)
-        self.grab_set()
+        # 同样不抢 grab：菜单抢了 grab，再由菜单项弹出对话框，两次抓取在 Windows 上
+        # 就是“点删除直接卡死”的经典死法。改成“点别处就收起”。
 
     def show(self, x: int, y: int):
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
@@ -367,23 +377,54 @@ class ContextMenu(tk.Toplevel):
         if y + self._menu_h > sh:
             y = sh - self._menu_h - 8
         self.geometry(f"{self._menu_w}x{self._menu_h}+{x}+{y}")
-        self.focus_set()
+        try:
+            self.lift()
+        except tk.TclError:
+            pass
+        self.focus_force()
+        try:
+            top = self._parent.winfo_toplevel()
+            self._outside_id = top.bind("<Button-1>", self._maybe_outside, add="+")
+        except (tk.TclError, AttributeError):
+            self._outside_id = None
 
     def _choose(self, callback):
         self.close()
+        # 延到下一个事件循环再执行：不要在“正在销毁的菜单”的按键回调里直接开模态窗
         if callable(callback):
-            callback()
+            try:
+                self._parent.after(10, callback)
+            except tk.TclError:
+                callback()
+
+    def _maybe_outside(self, event=None):
+        if not self.winfo_exists():
+            return
+        try:
+            under = self._parent.winfo_containing(event.x_root, event.y_root)
+        except (tk.TclError, KeyError, AttributeError):
+            under = None
+        if under is not None and str(under).startswith(str(self)):
+            return
+        self.close()
 
     def _outside(self, event):
         if event.x < 0 or event.y < 0 or event.x > self._menu_w or event.y > self._menu_h:
             self.close()
 
     def close(self):
+        if not self.winfo_exists():
+            return
+        if self._outside_id:
+            try:
+                self._parent.winfo_toplevel().unbind("<Button-1>", self._outside_id)
+            except tk.TclError:
+                pass
+            self._outside_id = None
         try:
-            self.grab_release()
+            self.destroy()
         except tk.TclError:
             pass
-        self.destroy()
 
 
 # ---- 便捷函数 --------------------------------------------------------
