@@ -85,6 +85,8 @@ class ShellGUI:
         self.root.configure(bg=BG)
         self.root.geometry("1080x720")
         self.root.minsize(900, 560)
+        # 先把主窗口藏起来，等启动动画放完再露脸（动画本身不阻塞，装配照常进行）
+        self.root.withdraw()
 
         ico = resource_path("assets", "shell.ico")
         if ico.exists():
@@ -123,6 +125,30 @@ class ShellGUI:
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.bind("<Control-n>", lambda e: self._new_session())
         self.root.bind("<Control-o>", lambda e: self._pick_file())
+        self._start_splash()
+
+    def _start_splash(self):
+        """启动动画：放完（或出岔子）就把主窗口放出来，绝不让动画拖住启动。"""
+        self._splash = None
+        if os.environ.get("SHELL_NO_SPLASH"):
+            self._reveal()
+            return
+        try:
+            from .splash import Splash
+            self._splash = Splash(self.root, self._reveal, self.family)
+        except Exception:
+            self._splash = None
+            self._reveal()
+
+    def _reveal(self):
+        self._splash = None
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+            self.root.update_idletasks()
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------------
     # 拖放
@@ -879,6 +905,9 @@ def main(argv: list[str] | None = None):
     if "--no-dnd" in args:
         os.environ["SHELL_NO_DND"] = "1"
         args = [a for a in args if a != "--no-dnd"]
+    if "--no-splash" in args:
+        os.environ["SHELL_NO_SPLASH"] = "1"
+        args = [a for a in args if a != "--no-splash"]
     if args and not args[0].startswith("-"):
         workspace = args[0]
     ShellGUI(workspace).run()
