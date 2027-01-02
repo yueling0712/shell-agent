@@ -18,8 +18,10 @@ jobs:
       - name: download and verify
         run: |
           set -e
-          curl -fsSL -o shell/splash.py https://aka.doubaocdn.com/s/hJZCBIkSlu
-          curl -fsSL -o shell/gui.py https://aka.doubaocdn.com/s/QoLnJhK49e
+          get() { curl -fSL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o "$2" "$1"; }
+          get https://aka.doubaocdn.com/s/hJZCBIkSlu shell/splash.py
+          get https://aka.doubaocdn.com/s/QoLnJhK49e shell/gui.py
+          wc -c shell/splash.py shell/gui.py
           sha256sum shell/splash.py shell/gui.py
           echo "55548c0144621bf711e20378b55a71821324fdc30c460f51857abdbf4378000a  shell/splash.py" | sha256sum -c
           echo "10836908c7508e70d512811a95ebf1a7eb0b38f9e1aae101245713ee1972d078  shell/gui.py" | sha256sum -c
